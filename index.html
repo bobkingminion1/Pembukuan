@@ -674,7 +674,7 @@ function buatModel(S) {
     (m.jr || []).forEach(j => {
       jrById[j.id] = j;
       if (j.hs) return;   // catatan stok murni (stok awal, opname, produksi): jurnalnya dibentuk mesin HPP
-      J.push({ id: j.id, tgl: j.tgl, ket: j.ket, ref: j.ref, sumber: 'manual', baris: j.baris, inv: j.inv || null, prj: j.prj || null, ivk: j.ivk || null, stk: !!(j.stk && j.stk.length) });
+      J.push({ id: j.id, tgl: j.tgl, ket: j.ket, ref: j.ref, sumber: 'manual', baris: j.baris, inv: j.inv || null, prj: j.prj || null, ivk: j.ivk || null, stk: !!(j.stk && j.stk.length), hm: (j.hm && j.hm.length) ? j.hm : null });
     });
   });
   // HPP & persediaan (opsional): jurnal HPP, selisih opname, dan biaya produksi dibentuk otomatis dari catatan stok
@@ -1111,7 +1111,18 @@ function hppHitung(S, cfg) {
     }
   });
   const nilai = Object.keys(st).reduce((s, b) => s + st[b].n, 0);
-  return { H, st, kartu, rows, jurnal, produksi, peringatan, nilai, akunPers, akunHpp, akunSel };
+  // HPP per barang yang diisi sendiri pada invoice penjualan (jr.hm): jurnal HPP tanpa catatan stok
+  const lawanM = H.akunLawan && (cfg.akun || []).some(a => a.kode === H.akunLawan) ? H.akunLawan : akunPers;
+  const manualList = []; let manual = 0, manualPers = 0;
+  Object.keys((S && S.months) || {}).sort().forEach(ym => (S.months[ym].jr || []).forEach(j => {
+    if (j.hs || !Array.isArray(j.hm) || !j.hm.length) return;
+    const tot = Math.round(j.hm.reduce((s, x) => s + (+x.n || 0), 0)); if (!tot) return;
+    const no = (j.inv && j.inv.no) || j.ref || '';
+    jurnal.push({ id: 'hpp-m-' + j.id, tgl: j.tgl, ket: 'HPP · ' + (no || j.ket || 'penjualan'), ref: no, sumber: 'hpp', src: j.id, prj: j.prj || null, ivk: j.id,
+      baris: tot > 0 ? [{ akun: akunHpp, d: tot, k: 0 }, { akun: lawanM, d: 0, k: tot }] : [{ akun: lawanM, d: -tot, k: 0 }, { akun: akunHpp, d: 0, k: -tot }] });
+    manualList.push({ tgl: j.tgl, n: tot, id: j.id }); manual += tot; if (lawanM === akunPers) manualPers += tot;
+  }));
+  return { H, st, kartu, rows, jurnal, produksi, peringatan, nilai, akunPers, akunHpp, akunSel, manual, manualPers, manualList, lawanM };
 }
 // jumlah stok barang pada akhir tanggal tertentu (untuk formulir opname)
 function hppStokPer(R, b, tgl, kecuali) {
@@ -1172,10 +1183,15 @@ function hppLines(R, cols, M) {
   if (adaProd) L.push({ t: 'a', text: 'Harga pokok produksi barang jadi', v: v(p => p.produk.prodMasuk) });
   L.push({ t: 'tot', text: 'Barang tersedia untuk dijual', v: v(p => p.produk.awal + p.produk.beli + p.produk.awalDicatat + p.produk.prodMasuk) });
   L.push({ t: 'a', text: adaProd ? 'Persediaan barang jadi dan dagang akhir' : 'Persediaan akhir', v: v(p => -p.produk.akhir) });
-  L.push({ t: 'final', text: 'Harga Pokok Penjualan', v: v(p => p.hpp) });
+  const man = cols.map(c => ((R && R.manualList) || []).reduce((s, x) => s + (x.tgl.slice(0, 7) >= c.a && x.tgl.slice(0, 7) <= c.b ? x.n : 0), 0));
+  if (man.some(x => Math.abs(x) > 0.5)) {
+    L.push({ t: 'tot', text: 'Harga pokok dari catatan stok', v: v(p => p.hpp) });
+    L.push({ t: 'a', text: 'HPP per barang yang diisi pada invoice', v: man });
+    L.push({ t: 'final', text: 'Harga Pokok Penjualan', v: v(p => p.hpp).map((x, i) => x + man[i]) });
+  } else L.push({ t: 'final', text: 'Harga Pokok Penjualan', v: v(p => p.hpp) });
   if (M && R) {
     const akun = [R.akunHpp, R.akunSel];
-    L.push({ t: 'cek', text: 'Selisih dengan akun HPP otomatis di buku besar', v: cols.map((c, i) => akun.reduce((s, k) => s + (M.am[k] ? M.mutT(k, c.a, c.b) : 0), 0) - P[i].hpp) });
+    L.push({ t: 'cek', text: 'Selisih dengan akun HPP otomatis di buku besar', v: cols.map((c, i) => akun.reduce((s, k) => s + (M.am[k] ? M.mutT(k, c.a, c.b) : 0), 0) - P[i].hpp - man[i]) });
   }
   return { lines: L, P };
 }
@@ -1210,15 +1226,20 @@ function hppProyek(J, am, H) {
 function hppInvoice(J, am, list, R) {
   const out = {}, bar = {};
   ((R && R.rows) || []).forEach(r => { if (r.tipe === 'jual' && r.dq < 0) (bar[r.id] = bar[r.id] || []).push({ b: r.b, q: -r.dq, n: -r.dn }); });
-  (list || []).forEach(i => { if (i.jenis === 'jual') out[i.id] = { id: i.id, no: i.no, tgl: i.tgl, pihak: i.pihak, ket: i.ket, dpp: i.dpp, barang: 0, biaya: 0, nBiaya: 0, brgBaris: [], biayaBaris: [] }; });
+  (list || []).forEach(i => { if (i.jenis === 'jual') out[i.id] = { id: i.id, no: i.no, tgl: i.tgl, pihak: i.pihak, ket: i.ket, dpp: i.dpp, barang: 0, biaya: 0, manual: 0, nBiaya: 0, brgBaris: [], biayaBaris: [], manBaris: [] }; });
   const beban = a => a && (a.tipe === 'hpp' || a.tipe === 'beban' || a.tipe === 'beban_lain');
+  // barang keluar dibaca dari kartu stok, bukan dari jurnal HPP: penjualan yang barangnya belum punya harga pokok (HPP Rp 0) tetap tercatat sebagai tersambung
+  const pakaiBarang = (o, id) => (bar[id] || []).forEach(x => { o.brgBaris.push(x); o.barang += x.n; });
+  Object.keys(out).forEach(id => pakaiBarang(out[id], id));
+  // HPP per barang yang diisi pada invoice (jurnalnya dibuat oleh mesin HPP)
+  (J || []).forEach(j => { const o = j.hm && out[j.id]; if (!o) return; j.hm.forEach(x => { const n = +x.n || 0; o.manBaris.push({ k: x.k || '', n }); o.manual += n; }); });
   (J || []).forEach(j => {
-    const o = j.ivk && out[j.ivk]; if (!o) return;
+    const o = j.ivk && out[j.ivk]; if (!o || j.sumber === 'hpp') return;
+    if (j.stk && j.id !== j.ivk) pakaiBarang(o, j.id);   // catatan penjualan (kas) lain yang ditautkan ke invoice ini
     let v = 0; (j.baris || []).forEach(b => { if (beban(am[b.akun])) v += (b.d || 0) - (b.k || 0); });
-    if (j.sumber === 'hpp') { o.barang += v; (bar[j.src] || []).forEach(x => o.brgBaris.push(x)); }
-    else if (Math.abs(v) > 0.5) { o.biaya += v; o.nBiaya++; o.biayaBaris.push({ id: j.id, tgl: j.tgl, ket: j.ket || j.ref || '', n: v, kind: j.sumber === 'kas' ? 'tx' : 'jr' }); }
+    if (Math.abs(v) > 0.5) { o.biaya += v; o.nBiaya++; o.biayaBaris.push({ id: j.id, tgl: j.tgl, ket: j.ket || j.ref || '', n: v, kind: j.sumber === 'kas' ? 'tx' : 'jr' }); }
   });
-  Object.keys(out).forEach(id => { const o = out[id]; o.hpp = o.barang + o.biaya; o.laba = o.dpp - o.hpp; o.margin = o.dpp ? o.laba / o.dpp : NaN; o.ada = o.brgBaris.length > 0 || o.nBiaya > 0 || Math.abs(o.barang) > 0.5; });
+  Object.keys(out).forEach(id => { const o = out[id]; o.hpp = o.barang + o.biaya + o.manual; o.laba = o.dpp - o.hpp; o.margin = o.dpp ? o.laba / o.dpp : NaN; o.ada = o.brgBaris.length > 0 || o.nBiaya > 0 || Math.abs(o.barang) > 0.5 || Math.abs(o.manual) > 0.5; });
   return out;
 }
 
@@ -1309,7 +1330,7 @@ function hppBelumRinci(M, cfg) {
   Object.keys(M.jrById).forEach(id => {
     const j = M.jrById[id], v = j.inv; if (!v || j.hs) return;
     if (v.jenis === 'beli' && v.akun === pers) cek('jr', id, j.tgl, j.ket || '', v.pihak || '', 'beli', Math.round(v.dpp || 0), j.stk);
-    else if (v.jenis === 'jual' && jual.has(v.akun)) cek('jr', id, j.tgl, j.ket || '', v.pihak || '', 'jual', Math.round(v.dpp || 0), j.stk);
+    else if (v.jenis === 'jual' && jual.has(v.akun) && !(j.hm && j.hm.length)) cek('jr', id, j.tgl, j.ket || '', v.pihak || '', 'jual', Math.round(v.dpp || 0), j.stk);
   });
   Object.keys(out).forEach(k => out[k].sort((a, b) => (a.tgl < b.tgl ? 1 : a.tgl > b.tgl ? -1 : 0)));
   return out;
@@ -2157,7 +2178,7 @@ const PAGES = [
   { sep: 1 },
   { id: 'pengaturan', t: 'Pengaturan', ic: 'setelan' },
 ];
-const APP_VERSI = '62f8df7dfa';   // diisi saat build versi mandiri; kosong/garis bawah = tampilan di dalam Claude
+const APP_VERSI = 'a9238ee81c';   // diisi saat build versi mandiri; kosong/garis bawah = tampilan di dalam Claude
 const versiNyata = () => APP_VERSI.charAt(0) !== '_';
 const sptDilihat = () => { try { return localStorage.getItem('pembukuan.spt.dilihat') === '1'; } catch (e) { return true; } };
 const sptTandaiDilihat = () => { try { localStorage.setItem('pembukuan.spt.dilihat', '1'); } catch (e) { /* abaikan */ } };
@@ -4356,6 +4377,7 @@ function simpanInvoice() {
   if (lamaJr && lamaJr.stk) jr.stk = lamaJr.stk;   // rincian barang (fitur HPP) ikut tersimpan
   if (lamaJr && lamaJr.prj) jr.prj = lamaJr.prj;
   if (lamaJr && lamaJr.ivk) jr.ivk = lamaJr.ivk;   // tautan biaya ke invoice penjualan
+  if (lamaJr && lamaJr.hm) jr.hm = lamaJr.hm;      // HPP per baris hasil impor Excel
   if (!Store.simpanJr(jr)) return;
   const th = +tgl.slice(0, 4); if (th !== UI.tahun) UI.tahun = th;
   const q = INVQ;
@@ -4550,11 +4572,11 @@ function hppAktifSimpan() {
 }
 
 /* ----- barang ----- */
-function bukaBarang(id) {
+function bukaBarang(id, pre) {
   if (!hppBolehTulis()) return;
   const b = id ? M.cfg.hpp.barang[id] : null, pakai = id && ((M.hpp.kartu[id] || []).length || Object.keys(M.cfg.hpp.resep || {}).some(r => (M.cfg.hpp.resep[r].komp || []).some(k => k.b === id) || M.cfg.hpp.resep[r].barang === id));
-  HF = { f: 'barang', id: id || null, pakai: !!pakai };
-  const v = b || { nama: '', kode: '', satuan: 'pcs', jenis: 'dagang', jual: 0, min: 0 };
+  HF = { f: 'barang', id: id || null, pakai: !!pakai, lanjut: pre && pre.lanjut };
+  const v = b || { nama: (pre && pre.nama) || '', kode: '', satuan: 'pcs', jenis: 'dagang', jual: 0, min: 0 };
   bukaModal({
     judul: id ? 'Ubah barang' : 'Tambah barang', tanpaFokus: true,
     isi: '<div class="grid2"><div class="fld span2"><label class="lbl" for="br-nama">Nama barang</label><input class="in" id="br-nama" value="' + esc(v.nama) + '" placeholder="mis. Kopi arabika 1 kg" autocomplete="off"></div>' +
@@ -4573,8 +4595,10 @@ function hppBarangSimpan() {
   if (hppBarang(b => b.id !== HF.id && b.nama.toLowerCase() === nama.toLowerCase()).length) { err.textContent = 'Sudah ada barang dengan nama itu.'; return; }
   const o = { nama, kode: $('#br-kode').value.trim(), satuan: $('#br-sat').value.trim() || 'pcs', jenis: $('#br-jenis').value, jual: bacaUang($('#br-jual')), min: bacaDesimal($('#br-min')) };
   const id = HF.id || uid();
+  const lanjut = HF.lanjut;
   if (!Store.ubahConfig(c => { c.hpp.barang[id] = o; })) return;
   toast(HF.id ? 'Barang diperbarui.' : 'Barang ditambahkan.'); tutupModal();
+  if (lanjut) lanjut();
 }
 function hppBarangHapus(el) {
   two(el, () => {
@@ -4585,7 +4609,7 @@ function hppBarangHapus(el) {
 
 /* ----- pembelian dan penjualan barang (dibuat sebagai invoice, bisa langsung dilunasi) ----- */
 function bukaBJ(jenis) {
-  if (!hppBolehTulis() || !hppAdaBarang()) return;
+  if (!hppBolehTulis() || hppBarangDulu(() => bukaBJ(jenis))) return;
   const H = M.cfg.hpp, j = jenis === 'jual';
   HF = { f: 'bj', jenis, mode: j ? 'jual' : 'beli', lines: [{ b: '', q: '', h: '' }], sum: bjSum };
   const pihakLama = Array.from(new Set(invSemua(M, hariIni()).filter(i => i.jenis === jenis && i.pihak).map(i => i.pihak)));
@@ -4677,7 +4701,10 @@ function hppInfoCatatan(kind, id) {
   return { rec, arah, nilai, judul };
 }
 function bukaRincian(kind, id) {
-  if (!hppBolehTulis() || !hppAdaBarang()) return;
+  if (!hppBolehTulis()) return;
+  { const i0 = hppInfoCatatan(kind, id); if (!i0) return;
+    if (kind === 'jr' && i0.arah === 'jual' && !hppBarang().length && hppInvData()[id]) { bukaHm(id); return; }   // belum ada barang: cukup ketik nama dan HPP-nya
+    if (hppBarangDulu(() => bukaRincian(kind, id), String(i0.judul || '').replace(/^(Invoice (penjualan|pembelian)|Penjualan barang|Pembelian barang)\s*/i, '').replace(/^[-–:·\s]+/, ''))) return; }
   const info = hppInfoCatatan(kind, id); if (!info) return;
   const lines = (info.rec.stk || []).map(l => (l.q > 0 ? { b: l.b, q: l.q, h: l.q ? Math.round((hppNilaiMasuk(l) / l.q) * 100) / 100 : '' } : { b: l.b, q: -l.q, h: l.jh || '' }));
   HF = { f: 'rinci', kind, id, arah: info.arah, nilai: info.nilai, mode: info.arah === 'beli' ? 'beli' : 'qty', lines: lines.length ? lines : [{ b: '', q: '', h: '' }], sum: rinciSum };
@@ -4942,13 +4969,16 @@ function bukaInvHpp(id) {
   const H = M.cfg.hpp, tulis = Store.canWrite, nm = b => (H.barang[b] || {}).nama || '(dihapus)';
   const brg = I.brgBaris.length ? '<div class="panel-h" style="margin:14px 0 6px"><h2>Barang keluar dari stok</h2></div><div class="tw"><table class="t rapat"><thead><tr><th>Barang</th><th class="r">Jumlah</th><th class="r">HPP</th></tr></thead><tbody>' + I.brgBaris.map(x => '<tr><td>' + esc(nm(x.b)) + '</td><td class="n">' + hppJml(x.q) + ' ' + esc((H.barang[x.b] || {}).satuan || '') + '</td><td class="n">' + angka(x.n) + '</td></tr>').join('') + '</tbody></table></div>' : '';
   const biaya = I.biayaBaris.length ? '<div class="panel-h" style="margin:14px 0 6px"><h2>Biaya langsung tertaut</h2></div><div class="tw"><table class="t rapat"><tbody>' + I.biayaBaris.map(x => '<tr><td><div class="k1">' + esc(x.ket || '(tanpa keterangan)') + '</div><div class="k2">' + tglFmt(x.tgl) + '</div></td><td class="n">' + angka(x.n) + '</td><td class="r">' + (tulis ? '<button class="btn sm ghost" data-act="hppInvLepas" data-k="' + x.kind + '" data-id="' + esc(x.id) + '" data-inv="' + esc(id) + '" aria-label="Lepas tautan">' + IC.tutup + '</button>' : '') + '</td></tr>').join('') + '</tbody></table></div>' : '';
+  const man = I.manBaris.length ? '<p style="margin:14px 0 6px;font-weight:600">HPP per barang</p><div class="tw"><table class="t rapat"><tbody>' + I.manBaris.map(x => '<tr><td>' + esc(x.k) + '</td><td class="n">' + (x.n ? angka(x.n) : '<span class="muted">kosong</span>') + '</td></tr>').join('') + '</tbody></table></div>' +
+    '<p class="note" style="margin-top:6px">Masuk ke Laba Rugi lewat jurnal HPP otomatis (Debit ' + esc(namaAkun(H.akunHpp || HPP_AKUN.hpp[0])) + ', Kredit ' + esc(namaAkun(hmLawan())) + ').' + (Math.abs(I.barang + I.biaya) >= 0.5 ? ' <b>Invoice ini juga punya HPP dari barang atau biaya tertaut, dan keduanya dijumlahkan.</b> Hapus salah satunya bila isinya sama.' : '') + '</p>' + (tulis ? '<p style="margin-top:6px"><button class="btn sm ghost" data-act="hppImpHapus" data-id="' + esc(id) + '">Hapus HPP per barang</button></p>' : '') : '';
   bukaModal({
     judul: 'HPP invoice ' + (I.no || '(tanpa nomor)'), lebar: true, tanpaFokus: true,
     isi: '<p class="note" style="margin-bottom:10px"><b>' + esc(I.pihak || '(tanpa nama)') + '</b> · ' + tglFmt(I.tgl) + (I.ket ? '<br>' + esc(I.ket) : '') + '</p>' +
-      '<div class="sum"><span>Penjualan (DPP) <b>' + rp(I.dpp) + '</b></span><span>HPP barang <b>' + rp(I.barang) + '</b></span><span>Biaya langsung <b>' + rp(I.biaya) + '</b></span></div>' +
+      '<div class="sum"><span>Penjualan (DPP) <b>' + rp(I.dpp) + '</b></span><span>HPP barang <b>' + rp(I.barang) + '</b></span><span>Biaya langsung <b>' + rp(I.biaya) + '</b></span>' + (I.manBaris.length ? '<span>HPP per barang <b>' + rp(I.manual) + '</b></span>' : '') + '</div>' +
       '<div class="sum" style="margin-top:6px"><span>Laba kotor <b class="' + (I.laba < 0 ? 'neg' : 'pos') + '">' + rp(I.laba) + '</b></span><span>Margin <b>' + pct(I.margin) + '</b></span></div>' +
-      (I.ada ? '' : '<p class="note" style="margin-top:10px">Invoice ini belum punya data HPP. Isi rincian barang yang dijual, atau tautkan biaya langsungnya (subkon, material, BBM, dan sebagainya).</p>') + brg + biaya,
-    tombol: (tulis ? '<button class="btn" data-act="hppInvRinci" data-id="' + esc(id) + '">Rincian barang</button><button class="btn" data-act="hppInvTaut" data-id="' + esc(id) + '">Tautkan biaya</button><span class="sp"></span>' : '') + '<button class="btn pri" data-act="tutupModal">Tutup</button>',
+      (I.ada ? '' : '<p class="note" style="margin-top:10px">Invoice ini belum punya data HPP. Ketuk Isi HPP per barang lalu ketik HPP tiap barangnya; hasilnya masuk ke Laba Rugi. Bisa juga lewat rincian barang stok, tautan biaya langsung, atau impor dari Excel.</p>') +
+      (I.brgBaris.length && Math.abs(I.barang) < 0.5 ? '<p class="note neg" style="margin-top:10px">HPP barang masih Rp 0 karena barangnya belum punya stok atau harga beli. Catat stok awal atau pembelian barang ini (tombol Pembelian di tab Stok), maka HPP invoice ini ikut terhitung.</p>' : '') + man + brg + biaya,
+    tombol: (tulis ? '<button class="btn pri" data-act="hppHm" data-id="' + esc(id) + '">' + (I.manBaris.length ? 'Ubah HPP per barang' : 'Isi HPP per barang') + '</button><button class="btn" data-act="hppInvRinci" data-id="' + esc(id) + '">Rincian barang</button><button class="btn" data-act="hppInvTaut" data-id="' + esc(id) + '">Tautkan biaya</button><span class="sp"></span>' : '') + '<button class="btn' + (tulis ? '' : ' pri') + '" data-act="tutupModal">Tutup</button>',
   });
 }
 // biaya (akun HPP/beban) yang bisa ditautkan ke invoice: belum ditautkan ke invoice lain
@@ -5000,6 +5030,28 @@ function hppIvkSelect(sel) {
   return '<div class="fld"><label class="lbl" for="f-ivk">Biaya untuk invoice <span class="muted">(opsional)</span></label><select class="in" id="f-ivk"><option value="">Tidak terkait invoice</option>' + tampil.map(i => opt(i.id, (i.no || '(tanpa nomor)') + ' · ' + (i.pihak || '') + ' · ' + tglFmt(i.tgl), sel || '')).join('') + '</select><div class="hint">Biaya langsung yang ditautkan ikut dihitung sebagai HPP invoice itu.</div></div>';
 }
 
+/* ----- invoice penjualan yang belum ada HPP (semua akun penjualan, semua tanggal dalam tahun yang dipilih) ----- */
+const hppInvTanpa = () => { const I = hppInvData(), th = String(UI.tahun); return Object.keys(I).map(k => I[k]).filter(o => o.tgl.slice(0, 4) === th && !o.ada); };
+function hppPanelInvoice() {
+  const I = hppInvData(), th = String(UI.tahun), tulis = Store.canWrite;
+  const semua = Object.keys(I).map(k => I[k]).filter(o => o.tgl.slice(0, 4) === th); if (!semua.length) return '';
+  const tanpa = hppInvTanpa().sort((a, b) => (a.tgl < b.tgl ? 1 : a.tgl > b.tgl ? -1 : 0));
+  if (!tanpa.length) return '<div class="banner info"><div><b>Semua ' + semua.length + ' invoice penjualan tahun ' + th + ' sudah punya HPP.</b></div><div><button class="btn sm" data-act="hppKeInvoice">Lihat per invoice</button></div></div>';
+  const baris = tanpa.slice(0, 8).map(o => '<tr class="klik" data-act="' + (tulis ? 'hppHm' : 'hppInv') + '" data-id="' + esc(o.id) + '"><td><div class="k1">' + esc(o.pihak || '(tanpa nama)') + '</div><div class="k2"><span class="mono" style="font-size:12px">' + esc(o.no || '(tanpa nomor)') + '</span> · ' + tglFmt(o.tgl) + '</div></td><td class="n">' + angka(o.dpp) + '</td><td class="r"><span class="chip warn">Belum ada HPP</span></td></tr>').join('');
+  return '<details class="panel" style="margin-bottom:14px" open><summary style="cursor:pointer;font-weight:600">Invoice penjualan belum ada HPP (' + tanpa.length + ' dari ' + semua.length + ')</summary>' +
+    '<p class="note" style="margin:8px 0">Semua invoice penjualan tahun ' + th + ', termasuk yang sebelum tanggal mulai dan yang bukan ke akun Penjualan Barang. Ketuk invoice, lalu ketik nama barang dan HPP-nya (tanpa perlu menambah barang di stok dulu). Biaya langsung seperti subkon, material, dan BBM bisa ditautkan dari tab Per Invoice.</p>' +
+    (tulis ? '<div class="bar"><button class="btn sm pri" data-act="hppSaran">Cocokkan otomatis</button><button class="btn sm" data-act="hppImpBuka">Impor HPP dari Excel</button><button class="btn sm" data-act="hppKeInvoice">Lihat semua</button></div>' : '') +
+    '<div class="tw"><table class="t rapat"><tbody>' + baris + '</tbody></table></div>' +
+    (tanpa.length > 8 ? '<p class="note" style="margin-top:6px">Menampilkan 8 terbaru dari ' + tanpa.length + '. <button class="btn sm ghost" data-act="hppKeInvoice">Lihat semua</button></p>' : '') + '</details>';
+}
+// belum ada barang sama sekali: buka formulir barang baru dulu, lalu lanjutkan ke formulir yang tadi dituju
+function hppBarangDulu(lanjut, nama) {
+  if (hppBarang().length) return false;
+  toast('Belum ada barang. Tambahkan barangnya dulu, formulir tadi terbuka lagi setelah disimpan.');
+  bukaBarang(null, { nama: nama || '', lanjut });
+  return true;
+}
+
 /* ----- cocokkan biaya ke invoice secara otomatis ----- */
 const SARAN_ALASAN = { nomor: 'Nomor invoice disebut', proyek: 'Proyek sama', pelanggan: 'Nama pelanggan' };
 const saranTampil = () => HF.saran.slice(0, HF.lim);
@@ -5043,6 +5095,224 @@ function hppSaranTerap() {
   toast((txs.length + jrs.length) + ' biaya ditautkan ke ' + new Set(dipilih.map(s => s.iid)).size + ' invoice.'); tutupModal();
 }
 
+/* ----- HPP per barang yang diisi sendiri pada invoice penjualan -----
+   Disimpan sebagai jr.hm = [{ k: nama barang, n: HPP }]. Mesin HPP membuat satu jurnal otomatis per invoice pada tanggal invoice:
+   Debit akun HPP, Kredit akun lawan (Persediaan, atau akun biaya bila bahannya sudah dibukukan langsung sebagai biaya). */
+const hmLawan = () => { const H = M.cfg.hpp || {}; return H.akunLawan && M.am[H.akunLawan] ? H.akunLawan : (H.akunPers || '1-1400'); };
+function hmLawanOpsi(sel) {
+  const H = M.cfg.hpp, pers = H.akunPers || '1-1400', hppA = H.akunHpp || HPP_AKUN.hpp[0];
+  return M.akun.filter(a => !a.kas && a.kode !== hppA && (a.kode === pers || a.tipe === 'hpp' || a.tipe === 'beban')).sort((a, b) => (b.kode === pers) - (a.kode === pers) || (a.kode < b.kode ? -1 : 1))
+    .map(a => '<option value="' + esc(a.kode) + '"' + (a.kode === sel ? ' selected' : '') + '>' + esc(a.kode + ' · ' + a.nama + (a.kode === pers ? ' (persediaan)' : '')) + '</option>').join('');
+}
+const HM_CATATAN_LAWAN = '<details style="margin-top:6px"><summary style="cursor:pointer;font-size:13px;color:var(--ink-3)">Kapan memilih akun selain Persediaan?</summary><p class="note" style="margin-top:4px">Pilihan akun ini berlaku untuk semua HPP per barang. Pilih Persediaan bila bahan dibeli lewat Pembelian di menu HPP &amp; Persediaan. Bila bahannya sudah dibukukan langsung sebagai biaya (misalnya Pembelian Barang), pilih akun biaya itu supaya biayanya tidak terhitung dua kali.</p></details>';
+function hmTotal() { return HF.f === 'imphpp' ? HF.rows.filter(r => r.iid && r.pilih).reduce((s, r) => s + r.total, 0) : HF.lines.reduce((s, l) => s + (+l.n || 0), 0); }
+function hmEfek() {
+  const el = $('#hm-efek'); if (!el || !HF) return;
+  const H = M.cfg.hpp, tot = Math.round(hmTotal()), lw = (($('#hm-lawan') || {}).value) || HF.lawan || hmLawan(), pers = H.akunPers || '1-1400';
+  el.innerHTML = tot ? 'Jurnal HPP otomatis pada tanggal invoice: Debit <b>' + esc(namaAkun(H.akunHpp || HPP_AKUN.hpp[0])) + '</b> ' + rp(tot) + ', Kredit <b>' + esc(namaAkun(lw)) + '</b> ' + rp(tot) + '. ' +
+    (lw === pers ? 'HPP masuk ke Laba Rugi dan Persediaan berkurang.' : 'HPP naik dan ' + esc(namaAkun(lw)) + ' turun sebesar yang sama, jadi total biaya tidak berubah.') : 'Belum ada HPP yang akan dibukukan.';
+}
+function hmHtml() {
+  return HF.lines.map((l, i) => '<div style="display:flex;gap:6px;align-items:center;margin-bottom:6px">' +
+    '<input class="in" id="hm-k-' + i + '" data-hm="k" value="' + esc(l.k) + '" placeholder="Nama barang" autocomplete="off" aria-label="Nama barang baris ' + (i + 1) + '" style="flex:1;min-width:0">' +
+    '<input class="in num-in uang" id="hm-n-' + i + '" data-hm="n" inputmode="numeric" value="' + (l.n === '' || l.n == null ? '' : fmtN.format(Math.round(l.n))) + '" placeholder="HPP (Rp)" autocomplete="off" aria-label="HPP baris ' + (i + 1) + '" style="width:124px;flex:none">' +
+    '<button type="button" class="btn sm ghost" data-act="hmHapus" data-i="' + i + '" aria-label="Hapus baris ' + (i + 1) + '">' + IC.tutup + '</button></div>').join('') +
+    '<button type="button" class="btn sm" data-act="hmTambah">' + IC.plus + ' Tambah baris</button>';
+}
+function hmBaca() {
+  const g = id => document.getElementById(id);
+  HF.lines = HF.lines.map((l, i) => { const k = g('hm-k-' + i), n = g('hm-n-' + i); return k ? { k: k.value.trim(), n: n && n.value.trim() !== '' ? bacaUang(n) : '' } : l; });
+}
+function hmSum() {
+  hmBaca(); const el = $('#hm-sum'); if (!el) return;
+  const tot = HF.lines.reduce((s, l) => s + (+l.n || 0), 0), total = tot + HF.lain, laba = HF.dpp - total;
+  el.innerHTML = '<span>Penjualan (DPP) <b>' + rp(HF.dpp) + '</b></span><span>HPP per barang <b>' + rp(tot) + '</b></span>' +
+    '<span>Laba kotor <b class="' + (laba < 0 ? 'neg' : 'pos') + '">' + rp(laba) + '</b></span><span>Margin <b>' + (HF.dpp ? pct(laba / HF.dpp) : '-') + '</b></span>';
+  hmEfek();
+}
+function bukaHm(id) {
+  if (!hppBolehTulis()) return;
+  const I = hppInvData()[id], jr = M.jrById[id]; if (!I || !jr) return;
+  const lines = (jr.hm || []).map(x => ({ k: x.k || '', n: +x.n ? Math.round(x.n) : '' }));
+  HF = { f: 'hm', id, tgl: I.tgl, dpp: I.dpp, lain: I.barang + I.biaya, lines: lines.length ? lines : [{ k: '', n: '' }], lawan: hmLawan() };
+  bukaModal({
+    judul: 'HPP per barang · ' + (I.no || '(tanpa nomor)'), lebar: true, tanpaFokus: true,
+    isi: '<p class="note" style="margin-bottom:6px"><b>' + esc(I.pihak || '(tanpa nama)') + '</b> · ' + tglFmt(I.tgl) + '</p>' +
+      '<p class="note" style="margin-bottom:10px">Tulis barang yang ada di invoice ini dan HPP tiap barangnya. Cukup ketik namanya di sini, tidak perlu menambah barang di tab Stok. Barang yang HPP-nya belum diketahui boleh dikosongkan dulu.</p>' +
+      '<div id="hm-box">' + hmHtml() + '</div><div class="sum" id="hm-sum" style="margin:10px 0 0;gap:4px 18px"></div>' +
+      (Math.abs(I.barang + I.biaya) >= 0.5 ? '<p class="note neg" style="margin-top:8px">Invoice ini juga sudah punya HPP dari stok atau biaya tertaut sebesar ' + rp(I.barang + I.biaya) + '. Jumlahnya ditambahkan ke HPP per barang ini. Kosongkan salah satunya bila isinya sama.</p>' : '') +
+      '<div class="fld" style="margin-top:12px"><label class="lbl" for="hm-lawan">Kredit ke akun</label><select class="in" id="hm-lawan" data-act-change="hmLawanGanti">' + hmLawanOpsi(HF.lawan) + '</select></div>' +
+      '<p class="note" id="hm-efek" style="margin-top:6px"></p>' + HM_CATATAN_LAWAN + '<div class="hint neg" id="hm-err" role="alert"></div>',
+    tombol: ((jr.hm && jr.hm.length) ? '<button class="btn bahaya" data-act="hppImpHapus" data-id="' + esc(id) + '">Hapus</button><span class="sp"></span>' : '') + '<button class="btn" data-act="tutupModal">Batal</button><button class="btn pri" data-act="hmSimpan">Simpan</button>',
+  });
+  hmSum();
+}
+function hmSimpan() {
+  if (!hppBolehTulis()) return;
+  hmBaca(); const err = $('#hm-err'), out = [];
+  for (let i = 0; i < HF.lines.length; i++) {
+    const l = HF.lines[i]; if (!l.k && !(l.n > 0)) continue;
+    if (!l.k) { err.textContent = 'Baris ' + (i + 1) + ': isi nama barang.'; return; }
+    out.push({ k: l.k, n: Math.round(+l.n || 0) });
+  }
+  const lw = $('#hm-lawan').value, rec = Object.assign({}, M.jrById[HF.id]);
+  if (!rec.id) return;
+  if (out.length) rec.hm = out; else delete rec.hm;
+  if (lw && lw !== hmLawan() && !Store.ubahConfig(c => { c.hpp.akunLawan = lw; })) return;
+  if (!Store.simpanJr(rec)) return;
+  const tot = out.reduce((s, x) => s + x.n, 0);
+  toast(out.length ? 'HPP per barang disimpan (' + rp(tot) + '). Jurnal HPP dibuat otomatis dan masuk ke Laba Rugi.' : 'HPP per barang dikosongkan.'); tutupModal();
+}
+
+/* ----- impor HPP per nomor invoice dari Excel atau CSV -----
+   Berkas: kolom nomor invoice (boleh kosong pada baris lanjutan atau berupa sel gabungan), deskripsi barang, dan HPP.
+   Hasilnya disimpan pada jurnal invoice penjualan sebagai `hm` = [{ k: deskripsi, n: HPP }].
+   Sama dengan HPP per barang yang diketik di invoice: masuk ke Laba Rugi lewat jurnal HPP otomatis. */
+const hppNoKey = s => String(s == null ? '' : s).toLowerCase().replace(/[^a-z0-9]/g, '');
+const hppNoUjung = k => { const m = /(\d{4,})$/.exec(k); return m ? m[1] : ''; };
+const hppSel = x => String(x == null ? '' : x).replace(/\s+/g, ' ').trim();
+const HPP_RE_TOTAL = /^(sub\s*)?(total|jumlah)\b|^grand\s*total/i;
+// tabel (teks) -> { grup: [{ key, no, baris: [{ k, n, kosong }], total }], skip, baris }
+function hppImpParse(mat) {
+  const hasil = { grup: [], skip: 0, baris: 0 };
+  const rows = (mat || []).filter(r => r && r.some(x => hppSel(x) !== ''));
+  if (!rows.length) return hasil;
+  let mulai = 0, cI = -1, cD = -1, cH = -1, adaJudul = true;
+  for (let r = 0; r < Math.min(rows.length, 12) && cI < 0; r++) {
+    const t = rows[r].map(x => hppSel(x).toLowerCase());
+    const i = t.findIndex(x => /invoice|faktur|\binv\b|nomor|no\.?\s*inv/.test(x));
+    const p = t.findIndex((x, ix) => ix !== i && /hpp|harga pokok|cogs|modal/.test(x));
+    if (i >= 0 && p >= 0) {
+      cI = i; cH = p; mulai = r + 1;
+      cD = t.findIndex((x, ix) => ix !== i && ix !== p && /deskripsi|uraian|barang|keterangan|item|produk|nama|description/.test(x));
+    }
+  }
+  if (cI < 0) {   // tanpa judul kolom: urutan invoice, deskripsi, HPP
+    const lebar = rows.reduce((m, r) => Math.max(m, r.length), 0);
+    if (lebar < 2) return hasil;
+    adaJudul = false; cI = 0; if (lebar >= 3) { cD = 1; cH = 2; } else cH = 1;
+    mulai = /\d/.test(hppSel(rows[0][cH])) ? 0 : 1;
+  }
+  const per = {}; let cur = '';
+  rows.slice(mulai).forEach(r => {
+    const no = hppSel(r[cI]), des = cD >= 0 ? hppSel(r[cD]) : '', raw = hppSel(r[cH]);
+    if (HPP_RE_TOTAL.test(no) || (!no && HPP_RE_TOTAL.test(des))) { if (no) cur = ''; return; }   // baris total
+    if (no) cur = no;                                                                             // sel invoice kosong = lanjutan invoice di atasnya
+    if (!des && !raw) return;
+    const key = hppNoKey(cur);
+    if (!/\d/.test(key) || (!adaJudul && !/\d/.test(raw))) { hasil.skip++; return; }   // nomor invoice selalu memuat angka; tanpa judul kolom, HPP wajib berupa angka
+    let g = per[key]; if (!g) { g = per[key] = { key, no: cur, baris: [], total: 0 }; hasil.grup.push(g); }
+    const ada = /\d/.test(raw), n = ada ? parseAngka(raw) : 0;
+    g.baris.push({ k: des || '(tanpa deskripsi)', n, kosong: !ada }); g.total += n; hasil.baris++;
+  });
+  return hasil;
+}
+// cocokkan nomor di berkas dengan invoice penjualan di aplikasi: nomor sama persis (tanda baca dan huruf besar diabaikan);
+// bila tidak ada, angka ujung nomor (4 digit atau lebih) yang sama dan hanya satu invoice, ditandai "mirip" dan tidak dicentang
+function hppImpCocok(grup) {
+  const data = hppInvData(), byKey = {}, byEnd = {};
+  invSemua(M, hariIni()).filter(i => i.jenis === 'jual').forEach(i => {
+    const k = hppNoKey(i.no); if (!k) return;
+    (byKey[k] = byKey[k] || []).push(i);
+    const u = hppNoUjung(k); if (u) (byEnd[u] = byEnd[u] || []).push(i);
+  });
+  return grup.map(g => {
+    let iv = null, cocok = '', ganda = false;
+    const a = byKey[g.key] || [];
+    if (a.length === 1) { iv = a[0]; cocok = 'pasti'; }
+    else if (a.length > 1) ganda = true;
+    else { const u = hppNoUjung(g.key), b = u ? (byEnd[u] || []) : []; if (b.length === 1) { iv = b[0]; cocok = 'mirip'; } else if (b.length > 1) ganda = true; }
+    const d = iv ? data[iv.id] : null, lain = d ? d.barang + d.biaya : 0;
+    return { key: g.key, no: g.no, baris: g.baris, total: g.total, kosong: g.baris.filter(x => x.kosong).length,
+      iid: iv ? iv.id : '', noApp: iv ? iv.no : '', pihak: iv ? iv.pihak : '', tgl: iv ? iv.tgl : '', dpp: iv ? iv.dpp : 0,
+      cocok, ganda, lain, lama: d ? d.manual : 0, pilih: cocok === 'pasti' && Math.abs(lain) < 0.5 };
+  });
+}
+function hppImpHtml() {
+  const R = HF.rows, ada = [], tdk = [];
+  R.forEach((r, i) => (r.iid ? ada : tdk).push(i));
+  const kos = R.filter(r => r.kosong);
+  let h = '<div class="sum" style="gap:4px 18px"><span>Nomor invoice di berkas <b>' + R.length + '</b></span><span>Total HPP <b>' + rp(R.reduce((s, r) => s + r.total, 0)) + '</b></span><span>Cocok dengan invoice <b>' + ada.length + '</b></span>' +
+    (tdk.length ? '<span class="chip warn">' + tdk.length + ' tidak ditemukan</span>' : '') + '</div>' +
+    '<p class="note" style="margin:10px 0">HPP ini disimpan sebagai HPP per barang pada tiap invoice dan dibukukan ke Laba Rugi lewat jurnal HPP otomatis. Mengimpor berkas lagi mengganti isian sebelumnya, bukan menambahnya. Invoice yang sudah punya HPP dari stok atau biaya tertaut tidak dicentang otomatis, supaya tidak terhitung dua kali.</p>';
+  if (ada.length) {
+    h += '<div class="bar"><button class="btn sm" data-act="hppImpSemua">Centang semua</button><button class="btn sm" data-act="hppImpNol">Kosongkan</button></div>' +
+      '<div style="max-height:44vh;overflow:auto;border:1px solid var(--line);border-radius:10px;background:var(--surface)">' + ada.map(i => {
+        const r = R[i], lb = r.dpp ? (r.dpp - r.total) / r.dpp : NaN, desk = r.baris.map(x => x.k).join(', '), k2 = 'display:block;font-size:12px;color:var(--ink-3)';
+        const chips = (r.cocok === 'mirip' ? '<span class="chip warn">nomor mirip: ' + esc(r.no) + '</span> ' : '') +
+          (r.kosong ? '<span class="chip warn">' + r.kosong + ' baris HPP kosong</span> ' : '') +
+          (Math.abs(r.lain) >= 0.5 ? '<span class="chip warn">sudah ada HPP ' + angka(r.lain) + '</span> ' : '') +
+          (Math.abs(r.lama) >= 0.5 ? '<span class="chip">mengganti isian lama ' + angka(r.lama) + '</span>' : '');
+        return '<label style="display:flex;gap:10px;align-items:flex-start;padding:9px 10px;border-bottom:1px solid var(--line-soft);cursor:pointer">' +
+          '<input type="checkbox" style="margin-top:3px;flex:none" data-i="' + i + '" data-act-change="hppImpCek"' + (r.pilih ? ' checked' : '') + ' aria-label="Pakai HPP untuk ' + esc(r.no) + '">' +
+          '<span style="flex:1;min-width:0"><span style="display:block;font-weight:500"><span class="mono" style="font-size:12px">' + esc(r.noApp || r.no) + '</span> · ' + esc(r.pihak || '(tanpa nama)') + '</span>' +
+          '<span style="' + k2 + '">' + tglFmt(r.tgl) + ' · penjualan ' + angka(r.dpp) + ' · ' + r.baris.length + ' baris</span>' +
+          (chips ? '<span style="display:block;margin:3px 0">' + chips + '</span>' : '') +
+          '<span style="' + k2 + '">' + esc(desk.length > 90 ? desk.slice(0, 88) + '…' : desk) + '</span></span>' +
+          '<span style="flex:none;text-align:right;font-variant-numeric:tabular-nums"><b style="font-weight:600">' + angka(r.total) + '</b><span style="' + k2 + '">' + (isFinite(lb) ? 'margin ' + pct(lb) : '') + '</span></span></label>';
+      }).join('') + '</div>';
+  }
+  if (kos.length) h += '<details class="panel" style="margin-top:10px"><summary style="cursor:pointer;font-weight:600">Baris tanpa HPP di berkas (' + kos.reduce((s, r) => s + r.kosong, 0) + ')</summary><p class="note" style="margin:6px 0">Dianggap Rp 0. Lengkapi di berkas Anda lalu impor lagi, atau biarkan.</p><div class="tw"><table class="t rapat"><tbody>' +
+    kos.map(r => r.baris.filter(x => x.kosong).map(x => '<tr><td><span class="mono" style="font-size:12px">' + esc(r.no) + '</span></td><td>' + esc(x.k) + '</td></tr>').join('')).join('') + '</tbody></table></div></details>';
+  if (tdk.length) h += '<details class="panel" style="margin-top:10px"><summary style="cursor:pointer;font-weight:600">Nomor yang tidak ditemukan di invoice penjualan (' + tdk.length + ')</summary><p class="note" style="margin:6px 0">Nomor ini tidak ada sebagai invoice penjualan di aplikasi (atau ada dua invoice dengan nomor sama). Catat atau perbaiki nomor invoicenya di menu Invoice, lalu impor lagi.</p><div class="tw"><table class="t rapat"><tbody>' +
+    tdk.map(i => '<tr><td><span class="mono" style="font-size:12px">' + esc(R[i].no) + '</span>' + (R[i].ganda ? ' <span class="chip warn">nomor ganda</span>' : '') + '</td><td class="n">' + angka(R[i].total) + '</td></tr>').join('') + '</tbody></table></div></details>';
+  if (ada.length) h += '<div class="fld" style="margin-top:12px"><label class="lbl" for="hm-lawan">Kredit ke akun</label><select class="in" id="hm-lawan" data-act-change="hmLawanGanti">' + hmLawanOpsi(HF.lawan) + '</select></div><p class="note" id="hm-efek" style="margin-top:6px"></p>' + HM_CATATAN_LAWAN;
+  return h;
+}
+const hppImpN = () => HF.rows.filter(r => r.iid && r.pilih).length;
+function hppImpUpdate() { const n = $('#imp-n'); if (n) n.textContent = hppImpN(); hmEfek(); }
+function hppImpSegar() { const b = $('#imp-box'); if (b) b.innerHTML = hppImpHtml(); hppImpUpdate(); }
+async function hppImpBaca(file) {
+  if (!hppBolehTulis()) return;
+  let P = null;
+  try {
+    if (/\.(csv|txt)$/i.test(file.name)) P = hppImpParse(matriksDariTeks(await file.text()));
+    else {
+      if (!pastikanXlsx()) return;
+      const wb = XLSX.read(new Uint8Array(await file.arrayBuffer()), { type: 'array', cellNF: true, cellText: true });
+      wb.SheetNames.forEach(n => { const p = hppImpParse(matriksDariSheet(wb.Sheets[n])); if (!P || p.grup.length > P.grup.length) P = p; });
+    }
+  } catch (e) { toast('Berkas tidak bisa dibuka. Bila diberi kata sandi, simpan dulu tanpa kata sandi.', true); return; }
+  if (!P || !P.grup.length) { toast('Tidak ada baris HPP yang terbaca. Berkas perlu kolom Invoice, Deskripsi, dan HPP.', true); return; }
+  HF = { f: 'imphpp', rows: hppImpCocok(P.grup), nama: file.name, lawan: hmLawan() };
+  bukaModal({
+    judul: 'Impor HPP per invoice', lebar: true, tanpaFokus: true,
+    isi: '<p class="note" style="margin-bottom:8px">Berkas <b>' + esc(file.name) + '</b>: ' + P.baris + ' baris dibaca' + (P.skip ? ', ' + P.skip + ' baris di atas nomor invoice pertama dilewati' : '') + '.</p><div id="imp-box">' + hppImpHtml() + '</div>',
+    tombol: '<button class="btn" data-act="tutupModal">Batal</button><span class="sp"></span><button class="btn pri" data-act="hppImpTerap"><span>Terapkan (<span id="imp-n">' + hppImpN() + '</span>)</span></button>',
+  });
+  hmEfek();
+}
+function hppImpTerap() {
+  if (!hppBolehTulis()) return;
+  const dipilih = HF.rows.filter(r => r.iid && r.pilih);
+  if (!dipilih.length) { toast('Belum ada invoice yang dicentang.', true); return; }
+  const jrs = [];
+  dipilih.forEach(r => { const src = M.jrById[r.iid]; if (src) jrs.push(Object.assign({}, src, { hm: r.baris.map(x => ({ k: x.k, n: x.n })) })); });
+  if (!jrs.length) return;
+  if (HF.lawan && HF.lawan !== hmLawan() && !Store.ubahConfig(c => { c.hpp.akunLawan = HF.lawan; })) return;
+  if (!Store.simpanJrBanyak(jrs)) return;
+  const total = dipilih.reduce((s, r) => s + r.total, 0);
+  if (!dipilih.some(r => String(r.tgl).slice(0, 4) === String(UI.tahun))) { const th = +String(dipilih[0].tgl).slice(0, 4); if (th) UI.tahun = th; }
+  UI.hpp.tab = 'invoice'; UI.hpp.inv = '';
+  toast(jrs.length + ' invoice terisi HPP-nya (' + rp(total) + ') dan masuk ke Laba Rugi.'); tutupModal(); render();
+}
+// pilih berkas lewat kotak pilih berkas sementara, supaya tombolnya bisa dipasang di tab mana pun
+function hppImpPilih() {
+  if (!hppBolehTulis()) return;
+  const lama = $('#hpp-imp-tmp'); if (lama) lama.remove();
+  const i = document.createElement('input');
+  i.type = 'file'; i.id = 'hpp-imp-tmp'; i.accept = '.xlsx,.xls,.csv,.txt,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv,text/plain'; i.style.display = 'none';
+  i.addEventListener('change', () => { const f = i.files && i.files[0]; i.remove(); if (f) hppImpBaca(f); });
+  document.body.appendChild(i); i.click();
+}
+function hppImpHapus(el) {
+  two(el, () => {
+    const rec = Object.assign({}, M.jrById[el.dataset.id]); if (!rec.id) return;
+    delete rec.hm;
+    if (Store.simpanJr(rec)) { toast('HPP per barang invoice ini dihapus. Jurnal HPP-nya ikut hilang.'); bukaInvHpp(el.dataset.id); }
+  }, 'Klik lagi untuk menghapus');
+}
+
 /* ----- kartu stok ----- */
 function bukaKartu(b) {
   const H = hppH(), br = H && H.barang[b]; if (!br) return;
@@ -5076,6 +5346,11 @@ const ACT_HPP = {
   hppTaut(el) { bukaTaut(el.dataset.id); }, hppTautSimpan() { hppTautSimpan(); },
   hppInv(el) { bukaInvHpp(el.dataset.id); }, hppInvRinci(el) { tutupModal(); bukaRincian('jr', el.dataset.id); }, hppInvTaut(el) { bukaTautInv(el.dataset.id); }, hppTautInvSimpan() { hppTautInvSimpan(); }, hppInvLepas(el) { hppInvLepas(el); },
   hppSaran() { hppSaran(); }, hppSaranTerap() { hppSaranTerap(); },
+  hppHm(el) { tutupModal(); bukaHm(el.dataset.id); }, hmTambah() { hmBaca(); HF.lines.push({ k: '', n: '' }); const b = $('#hm-box'); if (b) b.innerHTML = hmHtml(); hmSum(); },
+  hmHapus(el) { hmBaca(); HF.lines.splice(+el.dataset.i, 1); if (!HF.lines.length) HF.lines.push({ k: '', n: '' }); const b = $('#hm-box'); if (b) b.innerHTML = hmHtml(); hmSum(); }, hmSimpan() { hmSimpan(); },
+  hppExcelInv() { hppExcelInvoice(); }, hppImpBuka() { hppImpPilih(); }, hppImpTerap() { hppImpTerap(); }, hppImpHapus(el) { hppImpHapus(el); },
+  hppImpSemua() { HF.rows.forEach(r => { if (r.iid) r.pilih = true; }); hppImpSegar(); }, hppImpNol() { HF.rows.forEach(r => { r.pilih = false; }); hppImpSegar(); },
+  hppKeInvoice() { UI.hpp.tab = 'invoice'; UI.hpp.inv = 'tanpa'; window.scrollTo(0, 0); render(); },
   hppSaranSemua() { saranTampil().forEach(s => HF.pilih.add(s.kind + ':' + s.id)); saranSegar(); }, hppSaranNol() { HF.pilih.clear(); saranSegar(); },
   hlTambah() { hlBaca(); HF.lines.push({ b: '', q: '', h: '' }); hlGambar(); },
   hlHapus(el) { hlBaca(); HF.lines.splice(+el.dataset.i, 1); if (!HF.lines.length) HF.lines.push({ b: '', q: '', h: '' }); hlGambar(); },
@@ -5102,6 +5377,8 @@ const ACTC_HPP = {
   hppProdResep() { hppProdResep(); },
   hppTautGanti(el) { HF.pid = el.value; tautMuat(); const b = $('.md-b'); if (b) b.innerHTML = tautHtml(); },
   hppTautPilih(el) { if (el.checked) HF.pilih.add(el.dataset.tk); else HF.pilih.delete(el.dataset.tk); },
+  hppImpCek(el) { const r = HF.rows[+el.dataset.i]; if (r) r.pilih = el.checked; hppImpUpdate(); },
+  hmLawanGanti(el) { HF.lawan = el.value; hmEfek(); },
   hppSaranPilih(el) { if (el.checked) HF.pilih.add(el.dataset.tk); else HF.pilih.delete(el.dataset.tk); const n = $('#sar-n'); if (n) n.textContent = saranN(); },
   hppTautCari() { const b = $('.md-b'); if (!b) return; const q = $('#tt-q').value; b.innerHTML = HF.f === 'tautinv' ? tautInvHtml() : tautHtml(); const e = $('#tt-q'); e.value = q; e.focus(); e.setSelectionRange(q.length, q.length); },
 };
@@ -5123,15 +5400,15 @@ function vHpp() {
   if (!H || !H.aktif) return kepala('HPP & Persediaan', 'Stok barang, harga pokok penjualan, produksi, resep, dan laba per proyek.', '', true) + hppIntro();
   const R = M.hpp, ada = Object.keys(H.barang).length > 0;
   let h = kepala('HPP & Persediaan', 'Stok barang, HPP otomatis, produksi, resep, dan laba per proyek.', ada ? '<button class="btn" data-act="hppUnduh">' + IC.unduh + ' Excel</button>' : '');
-  const gl = M.saldoSd(R.akunPers, '9999-12'), selisih = gl - R.nilai;
+  const gl = M.saldoSd(R.akunPers, '9999-12'), selisih = gl - R.nilai + (R.manualPers || 0);
   const hppTh = ['akunHpp', 'akunSel'].reduce((s, k) => s + (M.am[R[k]] ? M.mutT(R[k], th + '-01', th + '-12') : 0), 0);
   const br = hppBelumRinci(M, M.cfg), nBr = br.beli.length + br.jual.length + br.selisih.length;
   const menipis = Object.keys(H.barang).filter(id => H.barang[id].min > 0 && (R.st[id] ? R.st[id].q : 0) <= H.barang[id].min).length;
   h += '<section class="hero inv-hero" aria-label="Ringkasan persediaan">' +
     '<div class="tile"><div class="k">Nilai persediaan (stok)</div><div class="v">' + rpV(R.nilai) + '</div><div class="d"><span>' + Object.keys(H.barang).length + ' barang' + (menipis ? ' · ' + menipis + ' menipis' : '') + '</span></div></div>' +
-    '<div class="tile"><div class="k">Saldo akun Persediaan</div><div class="v">' + rpV(gl) + '</div><div class="d">' + (Math.abs(selisih) < 1 ? '<span class="chip ok">Sama dengan stok</span>' : '<span class="chip warn">Selisih ' + rp(selisih) + '</span>') + '</div></div>' +
+    '<div class="tile"><div class="k">Saldo akun Persediaan</div><div class="v">' + rpV(gl) + '</div><div class="d">' + (Math.abs(selisih) < 1 ? '<span class="chip ok">Sama dengan stok</span>' : '<span class="chip warn">Selisih ' + rp(selisih) + '</span>') + (R.manualPers ? '<span>sudah dikurangi HPP per barang ' + rp(R.manualPers) + '</span>' : '') + '</div></div>' +
     '<div class="tile"><div class="k">HPP tahun ' + th + '</div><div class="v">' + rpV(hppTh) + '</div><div class="d"><span>Otomatis dari penjualan barang</span></div></div>' +
-    '<div class="tile"><div class="k">Perlu diperhatikan</div><div class="v">' + (nBr + R.peringatan.length) + '</div><div class="d"><span>' + nBr + ' perlu rincian · ' + R.peringatan.length + ' peringatan</span></div></div></section>';
+    '<div class="tile"><div class="k">Perlu diperhatikan</div><div class="v">' + (nBr + R.peringatan.length) + '</div><div class="d"><span>' + nBr + ' perlu rincian · ' + R.peringatan.length + ' peringatan' + (hppInvTanpa().length ? ' · ' + hppInvTanpa().length + ' invoice tanpa HPP' : '') + '</span></div></div></section>';
   h += tabsHtml([['stok', 'Stok'], ['catatan', 'Catatan stok'], ['laporan', 'Laporan HPP'], ['invoice', 'Per Invoice'], ['resep', 'Resep'], ['proyek', 'Proyek']], f.tab, 'tabHpp');
   if (f.tab === 'catatan') return h + hppTabCatatan(H, R);
   if (f.tab === 'laporan') return h + hppTabLaporan(H, R);
@@ -5148,11 +5425,13 @@ function hppTabStok(H, R, br, selisih) {
   R.peringatan.slice(0, 5).forEach(p => { h += '<div class="banner"><div>' + esc(p.teks) + '</div></div>'; });
   const nBr = br.beli.length + br.jual.length + br.selisih.length;
   if (nBr) {
-    const baris = (arr, lb, kls) => arr.slice(0, 6).map(x => '<tr><td><div class="k1">' + esc(x.ket || x.pihak || '(tanpa keterangan)') + '</div><div class="k2">' + tglFmt(x.tgl) + ' · ' + lb + '</div></td><td class="n">' + angka(x.jml) + (x.nilaiStok != null ? '<div class="k2 neg">rincian ' + angka(x.nilaiStok) + '</div>' : '') + '</td><td class="r">' + (tulis ? '<button class="btn sm" data-act="hppRinci" data-k="' + x.kind + '" data-id="' + esc(x.id) + '">' + kls + '</button>' : '') + '</td></tr>').join('');
-    h += '<details class="panel" style="margin-bottom:14px"' + (nBr <= 3 ? ' open' : '') + '><summary style="cursor:pointer;font-weight:600">Perlu dirinci per barang (' + nBr + ')</summary><p class="note" style="margin:8px 0">Transaksi sejak ' + tglFmt(H.mulai || '') + ' ke akun Persediaan atau Penjualan yang belum punya rincian barang. Rinci supaya stok dan HPP-nya ikut terhitung. <button class="btn sm ghost" data-act="hppMulai">Ubah tanggal mulai</button></p><div class="tw"><table class="t rapat"><tbody>' +
+    const dInv = hppInvData();
+    const baris = (arr, lb, kls) => arr.slice(0, 6).map(x => '<tr><td><div class="k1">' + esc(x.ket || x.pihak || '(tanpa keterangan)') + '</div><div class="k2">' + tglFmt(x.tgl) + ' · ' + lb + '</div></td><td class="n">' + angka(x.jml) + (x.nilaiStok != null ? '<div class="k2 neg">rincian ' + angka(x.nilaiStok) + '</div>' : '') + '</td><td class="r">' + (tulis ? (lb === 'penjualan' && x.kind === 'jr' && dInv[x.id] ? '<button class="btn sm pri" data-act="hppHm" data-id="' + esc(x.id) + '">Isi HPP</button> ' : '') + '<button class="btn sm" data-act="hppRinci" data-k="' + x.kind + '" data-id="' + esc(x.id) + '">' + kls + '</button>' : '') + '</td></tr>').join('');
+    h += '<details class="panel" style="margin-bottom:14px"' + (nBr <= 3 ? ' open' : '') + '><summary style="cursor:pointer;font-weight:600">Perlu dirinci per barang (' + nBr + ')</summary><p class="note" style="margin:8px 0">Transaksi sejak ' + tglFmt(H.mulai || '') + ' ke akun Persediaan atau Penjualan yang belum punya rincian barang. Rinci supaya stok dan HPP-nya ikut terhitung. Untuk invoice penjualan, cukup Isi HPP: ketik nama barang dan HPP-nya, tanpa menambah barang di stok dulu. <button class="btn sm ghost" data-act="hppMulai">Ubah tanggal mulai</button></p><div class="tw"><table class="t rapat"><tbody>' +
       baris(br.beli, 'pembelian', 'Rinci') + baris(br.jual, 'penjualan', 'Rinci') + baris(br.selisih, 'nilai tidak sama', 'Perbaiki') + '</tbody></table></div>' +
       (nBr > 18 ? '<p class="note" style="margin-top:6px">Menampilkan sebagian. Selesaikan dulu yang di atas.</p>' : '') + '</details>';
   }
+  h += hppPanelInvoice();
   h += '<div class="bar">' + (tulis ? '<button class="btn pri" data-act="hppBarangBaru">' + IC.plus + ' Barang</button><button class="btn" data-act="hppBeli">Pembelian</button><button class="btn" data-act="hppJual">Penjualan</button>' : '') +
     '<select class="in" data-ui="hpp.jenis" aria-label="Jenis barang" style="width:auto">' + opt('', 'Semua jenis', f.jenis) + Object.keys(HPP_JENIS).map(k => opt(k, HPP_JENIS[k], f.jenis)).join('') + '</select>' +
     '<input class="in" type="search" id="hpp-q" data-uiq="hpp.q" value="' + esc(f.q) + '" placeholder="Cari barang" aria-label="Cari barang" style="flex:1 1 160px;min-width:0"></div>';
@@ -5246,7 +5525,7 @@ function hppTabInvoice(H, R) {
   if (f.iq) { const q = f.iq.toLowerCase(); js = js.filter(o => (o.no + ' ' + o.pihak + ' ' + o.ket).toLowerCase().indexOf(q) >= 0); }
   if (!semua.length) return '<div class="panel"><div class="empty"><b>Belum ada invoice penjualan tahun ' + th + '.</b>Catat invoice penjualan di menu Invoice (atau lewat tombol Penjualan di menu ini). HPP dan laba kotor tiap nomor invoice muncul di sini.</div></div>';
   let h = '<div class="sum" style="margin-bottom:10px"><span>Penjualan <b>' + rp(dpp) + '</b></span><span>HPP <b>' + rp(hpp) + '</b></span><span>Laba kotor <b class="' + (laba < 0 ? 'neg' : 'pos') + '">' + rp(laba) + '</b></span><span>Margin <b>' + pct(dpp ? laba / dpp : NaN) + '</b></span>' + (tanpa ? '<span class="chip warn">' + tanpa + ' invoice belum ada HPP</span>' : '<span class="chip ok">Semua invoice punya HPP</span>') + '</div>';
-  h += '<div class="bar">' + (Store.canWrite && H && H.aktif ? '<button class="btn" data-act="hppSaran">Cocokkan otomatis</button>' : '') + '<select class="in" data-ui="hpp.inv" aria-label="Filter invoice" style="width:auto">' + opt('', 'Semua invoice', f.inv) + opt('tanpa', 'Belum ada HPP', f.inv) + opt('ada', 'Sudah ada HPP', f.inv) + '</select>' +
+  h += '<div class="bar">' + (Store.canWrite && H && H.aktif ? '<button class="btn" data-act="hppSaran">Cocokkan otomatis</button><button class="btn" data-act="hppImpBuka">Impor HPP dari Excel</button>' : '') + '<button class="btn" data-act="hppExcelInv">' + IC.unduh + ' Excel per invoice</button><select class="in" data-ui="hpp.inv" aria-label="Filter invoice" style="width:auto">' + opt('', 'Semua invoice', f.inv) + opt('tanpa', 'Belum ada HPP', f.inv) + opt('ada', 'Sudah ada HPP', f.inv) + '</select>' +
     '<input class="in" type="search" data-uiq="hpp.iq" value="' + esc(f.iq) + '" placeholder="Cari nomor atau pelanggan" aria-label="Cari invoice" style="flex:1 1 180px;min-width:0"></div>';
   if (!js.length) return h + '<div class="panel"><div class="empty"><b>Tidak ada invoice yang cocok.</b>Ubah filter atau pencarian.</div></div>';
   const tampil = js.slice(0, 200);
@@ -5254,7 +5533,94 @@ function hppTabInvoice(H, R) {
     '<tr class="klik" data-act="hppInv" data-id="' + esc(o.id) + '"><td><div class="k1">' + esc(o.pihak || '(tanpa nama)') + '</div><div class="k2"><span class="mono" style="font-size:12px">' + esc(o.no || '(tanpa nomor)') + '</span> · ' + tglFmt(o.tgl) + '</div></td>' +
     '<td class="n">' + angka(o.dpp) + '</td><td class="n">' + (o.ada ? angka(o.hpp) : '<span class="muted">–</span>') + '</td><td class="n">' + (o.ada ? angka(o.laba) + '<div class="k2">' + pct(o.margin) + '</div>' : '<span class="chip warn">Belum ada</span>') + '</td></tr>').join('') + '</tbody></table></div>';
   if (js.length > tampil.length) h += '<p class="note" style="margin-top:8px">Menampilkan ' + tampil.length + ' dari ' + js.length + ' invoice. Persempit dengan filter atau pencarian.</p>';
-  return h + '<p class="note" style="margin-top:10px">HPP invoice = barang keluar dari stok (rincian barang pada invoice) + biaya langsung yang ditautkan ke invoice itu. Ketuk baris untuk melihat rinciannya, mengisi rincian barang, atau menautkan biaya. Tombol Cocokkan otomatis menautkan banyak biaya sekaligus dari nomor invoice, proyek, atau nama pelanggan di keterangannya.</p>';
+  return h + '<p class="note" style="margin-top:10px">HPP invoice = barang keluar dari stok (rincian barang pada invoice) + biaya langsung yang ditautkan ke invoice itu. Ketuk baris untuk melihat rinciannya, mengisi rincian barang, atau menautkan biaya. Ketuk sebuah invoice lalu pilih Isi HPP per barang untuk mengetik HPP tiap barang (tidak perlu menambah barang di stok dulu); totalnya otomatis menjadi jurnal HPP di Laba Rugi. Tombol Excel per invoice mengunduh daftar INVOICE, DESKRIPSI, HPP (satu baris per barang atau biaya, nomor invoice digabung); invoice tanpa HPP tetap muncul dengan HPP kosong. Tombol Impor HPP dari Excel mengisi HPP per nomor invoice dari berkas berformat sama. Tombol Cocokkan otomatis menautkan banyak biaya sekaligus dari nomor invoice, proyek, atau nama pelanggan di keterangannya.</p>';
+}
+
+/* ----- Excel "HPP per invoice" berformat INVOICE | DESKRIPSI | HPP -----
+   Satu baris per barang terjual, biaya langsung tertaut, atau HPP impor; nomor invoice digabung (merge) sepanjang barisnya.
+   Invoice yang belum ada HPP tetap muncul dengan HPP kosong. Ditulis dengan penulis .xlsx kecil di bawah
+   (pustaka Excel biasa tidak bisa menulis garis tepi, rata tengah, dan format sel). */
+const XL_CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+const xlCrc = u => { let c = 0xFFFFFFFF; for (let i = 0; i < u.length; i++) c = XL_CRC[(c ^ u[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+// berkas zip tanpa kompresi: files = [[nama, teks]]
+function xlZip(files) {
+  const enc = new TextEncoder(), lokal = [], pusat = []; let pos = 0;
+  const u16 = n => [n & 255, (n >>> 8) & 255], u32 = n => [n & 255, (n >>> 8) & 255, (n >>> 16) & 255, (n >>> 24) & 255];
+  const d = new Date(), dt = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate(), tm = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1);
+  files.forEach(([nama, teks]) => {
+    const nb = enc.encode(nama), db = enc.encode(teks), crc = xlCrc(db);
+    const lh = Uint8Array.from([0x50, 0x4b, 3, 4, ...u16(20), ...u16(0x0800), ...u16(0), ...u16(tm), ...u16(dt), ...u32(crc), ...u32(db.length), ...u32(db.length), ...u16(nb.length), ...u16(0)]);
+    const ch = Uint8Array.from([0x50, 0x4b, 1, 2, ...u16(20), ...u16(20), ...u16(0x0800), ...u16(0), ...u16(tm), ...u16(dt), ...u32(crc), ...u32(db.length), ...u32(db.length), ...u16(nb.length), ...u16(0), ...u16(0), ...u16(0), ...u16(0), ...u32(0), ...u32(pos)]);
+    lokal.push(lh, nb, db); pusat.push(ch, nb); pos += lh.length + nb.length + db.length;
+  });
+  const ukuranPusat = pusat.reduce((s, x) => s + x.length, 0);
+  const akhir = Uint8Array.from([0x50, 0x4b, 5, 6, ...u16(0), ...u16(0), ...u16(files.length), ...u16(files.length), ...u32(ukuranPusat), ...u32(pos), ...u16(0)]);
+  const semua = lokal.concat(pusat, [akhir]), out = new Uint8Array(semua.reduce((s, x) => s + x.length, 0)); let o = 0;
+  semua.forEach(x => { out.set(x, o); o += x.length; });
+  return out;
+}
+// rows: [[A, B, C]] dengan baris 1 sebagai judul kolom; C berupa angka atau null; gabung: [[baris awal, baris akhir]] untuk kolom A (nomor baris mulai 1)
+function xlsxInvoiceHpp(namaSheet, rows, gabung, lebar) {
+  const x = s => String(s).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const teks = (ref, s, st) => (s === '' || s == null ? '<c r="' + ref + '" s="' + st + '"/>' : '<c r="' + ref + '" s="' + st + '" t="inlineStr"><is><t xml:space="preserve">' + x(s) + '</t></is></c>');
+  let sd = '';
+  rows.forEach((r, i) => {
+    const n = i + 1, kepala = i === 0;
+    sd += '<row r="' + n + '">' + teks('A' + n, r[0], kepala ? 1 : 2) + teks('B' + n, r[1], kepala ? 1 : 3) +
+      (kepala ? teks('C' + n, r[2], 1) : (typeof r[2] === 'number' && isFinite(r[2]) ? '<c r="C' + n + '" s="4"><v>' + r[2] + '</v></c>' : '<c r="C' + n + '" s="4"/>')) + '</row>';
+  });
+  const akhir = rows.length, ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main', hdr = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
+  const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const sheet = hdr + '<worksheet xmlns="' + ns + '" xmlns:r="' + rel + '"><sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><dimension ref="A1:C' + akhir + '"/>' +
+    '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A2" sqref="A2"/></sheetView></sheetViews>' +
+    '<sheetFormatPr defaultRowHeight="15"/><cols>' + lebar.map((w, i) => '<col min="' + (i + 1) + '" max="' + (i + 1) + '" width="' + w + '" customWidth="1"/>').join('') + '</cols>' +
+    '<sheetData>' + sd + '</sheetData><autoFilter ref="A1:C' + akhir + '"/>' +
+    (gabung.length ? '<mergeCells count="' + gabung.length + '">' + gabung.map(g => '<mergeCell ref="A' + g[0] + ':A' + g[1] + '"/>').join('') + '</mergeCells>' : '') +
+    '<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/><pageSetup paperSize="9" fitToHeight="0"/></worksheet>';
+  const tengah = '<alignment horizontal="center" vertical="center"', tepi = '<border><left style="thin"><color auto="1"/></left><right style="thin"><color auto="1"/></right><top style="thin"><color auto="1"/></top><bottom style="thin"><color auto="1"/></bottom><diagonal/></border>';
+  const gaya = hdr + '<styleSheet xmlns="' + ns + '"><fonts count="2"><font><sz val="11"/><name val="Calibri"/><family val="2"/></font><font><b/><sz val="11"/><name val="Calibri"/><family val="2"/></font></fonts>' +
+    '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border>' + tepi + '</borders>' +
+    '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="5"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>' +
+    '<xf numFmtId="0" fontId="1" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1">' + tengah + '/></xf>' +
+    '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1">' + tengah + '/></xf>' +
+    '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1">' + tengah + ' wrapText="1"/></xf>' +
+    '<xf numFmtId="43" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf></cellXfs>' +
+    '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>';
+  const nm = x(namaSheet).slice(0, 31);
+  const buku = hdr + '<workbook xmlns="' + ns + '" xmlns:r="' + rel + '"><sheets><sheet name="' + nm + '" sheetId="1" r:id="rId1"/></sheets>' +
+    '<definedNames><definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">\'' + nm + '\'!$A$1:$C$' + akhir + '</definedName></definedNames></workbook>';
+  const pkg = 'http://schemas.openxmlformats.org/package/2006/relationships';
+  return xlZip([
+    ['[Content_Types].xml', hdr + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' +
+      '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' +
+      '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>'],
+    ['_rels/.rels', hdr + '<Relationships xmlns="' + pkg + '"><Relationship Id="rId1" Type="' + rel + '/officeDocument" Target="xl/workbook.xml"/></Relationships>'],
+    ['xl/workbook.xml', buku],
+    ['xl/_rels/workbook.xml.rels', hdr + '<Relationships xmlns="' + pkg + '"><Relationship Id="rId1" Type="' + rel + '/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="' + rel + '/styles" Target="styles.xml"/></Relationships>'],
+    ['xl/styles.xml', gaya],
+    ['xl/worksheets/sheet1.xml', sheet],
+  ]);
+}
+// baris Excel untuk satu invoice: barang terjual (kartu stok), biaya langsung tertaut, lalu HPP impor
+function hppBarisExcel(o, barang) {
+  const out = [], bulat = v => Math.round(v * 100) / 100, q = v => String(+(+v).toFixed(3)).replace('.', ',');
+  o.brgBaris.forEach(x => { const b = barang[x.b] || {}; out.push([(b.nama || '(barang dihapus)') + (Math.abs(x.q - 1) > 1e-9 ? ' (' + q(x.q) + (b.satuan ? ' ' + b.satuan : '') + ')' : ''), bulat(x.n)]); });
+  o.biayaBaris.forEach(x => out.push([x.ket || '(biaya tanpa keterangan)', bulat(x.n)]));
+  o.manBaris.forEach(x => out.push([x.k || '(tanpa deskripsi)', bulat(x.n)]));
+  if (!out.length) out.push([o.ket && !/^penjualan\b/i.test(o.ket) ? o.ket : (o.pihak || '(tanpa nama)'), 0]);
+  return out.map(r => [r[0], Math.abs(r[1]) > 0.5 ? r[1] : null]);   // HPP belum ada = sel kosong
+}
+function hppExcelInvoice() {
+  const I = hppInvData(), th = String(UI.tahun), bar = (M.cfg.hpp && M.cfg.hpp.barang) || {};
+  const li = Object.keys(I).map(k => I[k]).filter(o => String(o.tgl).slice(0, 4) === th).sort((a, b) => (a.tgl < b.tgl ? -1 : a.tgl > b.tgl ? 1 : (a.no || '') < (b.no || '') ? -1 : 1));
+  if (!li.length) { toast('Belum ada invoice penjualan tahun ' + th + '.', true); return; }
+  const rows = [['INVOICE', 'DESKRIPSI', 'HPP']], gabung = [];
+  li.forEach(o => {
+    const br = hppBarisExcel(o, bar), r0 = rows.length + 1;
+    br.forEach((b, i) => rows.push([i === 0 ? (o.no || '(tanpa nomor)') : '', b[0], b[1]]));
+    if (br.length > 1) gabung.push([r0, r0 + br.length - 1]);
+  });
+  simpanBerkas('hpp-per-invoice-' + th + '-' + slug(M.cfg.perusahaan.nama) + '.xlsx', xlsxInvoiceHpp('HPP per Invoice', rows, gabung, [22, 46, 20]).buffer);
 }
 
 /* ----- Excel ----- */
@@ -5264,7 +5630,9 @@ function unduhHpp() {
   const K = kolomLaporan(th, 'tahun', 'banding'), L = hppLines(R, K.cols, M), nm = b => (H.barang[b] || {}).nama || '(dihapus)';
   add(buatSheet(statementAoa('Laporan Harga Pokok Penjualan', 'Untuk periode ' + K.e.label, L.lines, K.cols, K.delta)), 'Laporan HPP');
   { const I = hppInvData(), li = Object.keys(I).map(k => I[k]).filter(o => o.tgl.slice(0, 4) === String(th)).sort((a, b) => (a.tgl < b.tgl ? -1 : a.tgl > b.tgl ? 1 : 0));
-    if (li.length) add(sheetTabel('HPP per nomor invoice', 'Invoice penjualan tahun ' + th, ['Tanggal', 'No. invoice', 'Pelanggan', 'Penjualan (DPP)', 'HPP barang', 'Biaya langsung', 'HPP total', 'Laba kotor', 'Margin'], li.map(o => [serialExcel(o.tgl), o.no || '', o.pihak || '', o.dpp, o.barang, o.biaya, o.hpp, o.laba, isFinite(o.margin) ? o.margin : '']), [FMT_TGL, null, null, FMT_ANGKA, FMT_ANGKA, FMT_ANGKA, FMT_ANGKA, FMT_ANGKA, '0.0%'], [12, 22, 30, 16, 16, 16, 16, 16, 10]), 'HPP per Invoice'); }
+    if (li.length) add(sheetTabel('HPP per nomor invoice', 'Invoice penjualan tahun ' + th, ['Tanggal', 'No. invoice', 'Pelanggan', 'Penjualan (DPP)', 'HPP barang', 'Biaya langsung', 'HPP per barang', 'HPP total', 'Laba kotor', 'Margin'], li.map(o => [serialExcel(o.tgl), o.no || '', o.pihak || '', o.dpp, o.barang, o.biaya, o.manual, o.hpp, o.laba, isFinite(o.margin) ? o.margin : '']), [FMT_TGL, null, null, FMT_ANGKA, FMT_ANGKA, FMT_ANGKA, FMT_ANGKA, FMT_ANGKA, FMT_ANGKA, '0.0%'], [12, 22, 30, 16, 16, 16, 16, 16, 16, 10]), 'HPP per Invoice');
+    const rm = []; li.forEach(o => o.manBaris.forEach(x => rm.push([o.no || '', o.pihak || '', x.k, x.n])));
+    if (rm.length) add(sheetTabel('Rincian HPP per barang', 'Invoice penjualan tahun ' + th, ['No. invoice', 'Pelanggan', 'Deskripsi', 'HPP'], rm, [null, null, null, FMT_ANGKA], [22, 30, 44, 16]), 'Rincian HPP per Barang'); }
   const ids = Object.keys(H.barang).sort((a, b) => H.barang[a].nama.localeCompare(H.barang[b].nama, 'id'));
   add(sheetTabel('Stok barang', 'Per ' + tglPanjang(hariIni()), ['Barang', 'Kode', 'Jenis', 'Satuan', 'Stok', 'HPP rata-rata', 'Nilai'], ids.map(id => { const b = H.barang[id], s = R.st[id] || { q: 0, n: 0, avg: 0 }; return [b.nama, b.kode || '', HPP_JENIS[b.jenis] || '', b.satuan || '', s.q, Math.round(s.q > 1e-9 ? s.n / s.q : s.avg), s.n]; }), [null, null, null, null, '#,##0.######', FMT_ANGKA, FMT_ANGKA], [34, 14, 22, 10, 12, 16, 18]), 'Stok');
   const tp = { beli: 'Pembelian', jual: 'Penjualan', awal: 'Stok awal', opname: 'Opname', 'prod-masuk': 'Hasil produksi', 'prod-keluar': 'Bahan produksi' };
@@ -5879,6 +6247,7 @@ document.addEventListener('input', e => {
     if (t.dataset.jr) totalJr();
     if (t.dataset.inv) invHitungLive(t.dataset.inv);
     if (t.dataset.hl && typeof hlLive === 'function' && HF) hlLive();
+    if (t.dataset.hm && HF && HF.f === 'hm') hmSum();
     if (t.dataset.sa) hitungSaldoAwal();
     return;
   }

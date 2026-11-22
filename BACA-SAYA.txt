@@ -76,6 +76,36 @@ CATATAN
    pelanggan hanya perkiraan dan belum dicentang. Centang yang benar lalu tekan Terapkan; yang ragu, biarkan.
    Biaya yang menyebut dua pelanggan sekaligus atau tidak punya petunjuk tidak ditebak. Tulis nomor invoice di
    keterangan biaya (misalnya "Subkon AC INV-2026-0101") supaya kecocokannya pasti.
+   Invoice yang belum ada HPP-nya: di tab "Stok" ada daftar "Invoice penjualan belum ada HPP" (semua invoice
+   penjualan tahun itu, bukan hanya yang bertanggal setelah HPP diaktifkan). Ketuk satu baris untuk langsung
+   mengisi HPP-nya (form "HPP per barang"). TIDAK PERLU menambah barang di stok dulu: tulis saja nama barang dan HPP-nya
+   di form itu. Tombol "Rincian barang" pada invoice penjualan yang belum punya barang di stok juga membuka form yang
+   sama, dan di daftar "Perlu dirinci" ada tombol "Isi HPP" di tiap invoice penjualan. Menu stok (Tambah barang,
+   Pembelian, Produksi) hanya dipakai bila Anda memang ingin menghitung HPP otomatis dari stok.
+   HPP per barang (tanpa perlu stok): buka tab "Per Invoice" (atau daftar "Invoice penjualan belum ada HPP" di tab
+   "Stok"), ketuk sebuah invoice, lalu "Isi HPP per barang". Tulis tiap barang yang ada di invoice itu dan HPP-nya
+   (barang yang HPP-nya belum diketahui boleh dikosongkan dulu). Setelah Simpan, aplikasi membuat satu jurnal HPP otomatis
+   pada tanggal invoice: Debit akun HPP, Kredit akun yang Anda pilih. Dengan begitu HPP langsung masuk ke Laba Rugi,
+   Laporan HPP, dan laba kotor per invoice. Mengubah atau menghapus isian ikut memperbarui jurnalnya (tidak menggandakan).
+   Kredit ke akun: standarnya Persediaan (cocok bila bahan dibeli lewat Pembelian di menu ini, sehingga stok berkurang).
+   Bila bahannya sudah dibukukan langsung sebagai biaya (misalnya Pembelian Barang), pilih akun biaya itu: HPP naik dan
+   akun biaya itu turun sebesar yang sama, jadi total biaya tidak berubah dan tidak terhitung dua kali. Pilihan akun
+   berlaku untuk semua HPP per barang. Bila invoice itu juga sudah punya HPP dari stok atau biaya tertaut, jumlahnya
+   dijumlahkan; kosongkan salah satunya bila isinya sama.
+   Excel per invoice: tombol "Excel per invoice" (tab "Per Invoice") mengunduh daftar berformat INVOICE | DESKRIPSI |
+   HPP, satu baris per barang (dari HPP per barang, rincian barang stok, atau biaya langsung tertaut). Nomor invoice
+   digabung sepanjang barisnya, ada garis tepi, dan HPP berformat akuntansi. Isinya semua invoice penjualan pada tahun
+   yang sedang dipilih; invoice yang belum ada HPP tetap muncul dengan HPP kosong. Berkas ini bisa dilengkapi di Excel
+   lalu dimasukkan lagi lewat Impor HPP dari Excel.
+   Impor HPP dari Excel: tombol "Impor HPP dari Excel" (tab "Per Invoice" dan daftar di tab "Stok") membaca berkas
+   .xlsx, .xls, atau .csv berisi kolom Invoice, Deskripsi, dan HPP (baris lanjutan boleh dengan kolom Invoice
+   kosong atau sel digabung; baris TOTAL dilewati; tanpa judul kolom pun terbaca bila urutannya Invoice, Deskripsi,
+   HPP). Nomor dicocokkan ke invoice penjualan dengan mengabaikan huruf besar/kecil, spasi, dan tanda baca. Bila
+   tidak ada yang sama persis tetapi angka ujungnya (4 digit atau lebih) cocok dengan satu invoice, ditandai
+   "nomor mirip" dan tidak dicentang. Layar pratinjau menampilkan HPP, margin, baris HPP kosong, dan nomor yang
+   tidak ditemukan. Centang yang benar lalu Terapkan: hasilnya sama seperti mengetik HPP per barang satu per satu
+   (jurnal HPP otomatis, masuk Laba Rugi). Impor ulang mengganti isian sebelumnya, bukan menambah. Invoice yang
+   sudah punya HPP dari stok atau biaya tertaut tidak dicentang otomatis agar tidak terhitung dua kali.
  - Kode akun dari berkas Cash Flow 2025 (PT Radhika) bisa dimasukkan sekali tekan: Pengaturan > Bagan Akun,
    tekan "Tambahkan ... akun". Ada 40 kode (1251, 2107, 4201, 5301, 6101, 7203, dan seterusnya) dengan nama dan
    jenis akun yang dibuat dari keterangan barisnya. Akun lama tidak dihapus, nama bisa diubah lewat tombol Ubah.
