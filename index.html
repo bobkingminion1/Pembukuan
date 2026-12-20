@@ -2178,7 +2178,7 @@ const PAGES = [
   { sep: 1 },
   { id: 'pengaturan', t: 'Pengaturan', ic: 'setelan' },
 ];
-const APP_VERSI = 'a9238ee81c';   // diisi saat build versi mandiri; kosong/garis bawah = tampilan di dalam Claude
+const APP_VERSI = 'cf16d53d81';   // diisi saat build versi mandiri; kosong/garis bawah = tampilan di dalam Claude
 const versiNyata = () => APP_VERSI.charAt(0) !== '_';
 const sptDilihat = () => { try { return localStorage.getItem('pembukuan.spt.dilihat') === '1'; } catch (e) { return true; } };
 const sptTandaiDilihat = () => { try { localStorage.setItem('pembukuan.spt.dilihat', '1'); } catch (e) { /* abaikan */ } };
@@ -3551,7 +3551,7 @@ function hitungSaldoAwal() {
 
 function vBaganAkun() {
   const rows = M.akun.slice().sort((a, b) => (a.kode < b.kode ? -1 : 1));
-  return (typeof baganCfPanel === 'function' ? baganCfPanel() : '') + '<div class="bar"><span class="note grow">Kode dan nama akun bisa disesuaikan. Akun yang sudah dipakai transaksi tidak bisa dihapus.</span><button class="btn pri" data-act="tambahAkun">' + IC.plus + ' Tambah akun</button></div>' +
+  return (typeof baganRtnPanel === 'function' ? baganRtnPanel() : '') + '<div class="bar"><span class="note grow">Kode dan nama akun bisa disesuaikan. Akun yang sudah dipakai transaksi tidak bisa dihapus.</span><button class="btn pri" data-act="tambahAkun">' + IC.plus + ' Tambah akun</button></div>' +
     '<div class="tw"><table class="t"><thead><tr><th>Kode</th><th>Nama akun</th><th>Jenis</th><th>Keterangan</th><th></th></tr></thead><tbody>' +
     rows.map(a => '<tr><td class="mono" style="font-size:12px">' + esc(a.kode) + '</td><td>' + esc(a.nama) + '</td><td>' + esc(TIPE[a.tipe] ? TIPE[a.tipe].label : a.tipe) + '</td><td>' + [a.kas ? '<span class="chip acc">Kas / bank</span>' : '', a.normal && a.normal !== TIPE[a.tipe].normal ? '<span class="chip warn">Akun kontra</span>' : '', TIPE[a.tipe].grup !== 'Laba Rugi' && !a.kas && a.arus ? '<span class="chip">Arus ' + esc(a.arus) + '</span>' : ''].join(' ') + '</td><td class="r"><button class="btn sm" data-act="editAkun" data-k="' + esc(a.kode) + '">Ubah</button></td></tr>').join('') + '</tbody></table></div>';
 }
@@ -5645,83 +5645,164 @@ function unduhHpp() {
   simpanBerkas('hpp-' + th + '-' + slug(M.cfg.perusahaan.nama) + '.xlsx', XLSX.write(wb, { bookType: 'xlsx', type: 'array' }));
 }
 
-/* ===== bagan_cf.js ===== */
-/* ===== Kode akun dari berkas Cash Flow 2025 (PT Radhika Tri Naraputra) =====
-   Daftar ini diambil dari kolom "Kode Akun" di sheet CASH IN FLOW dan CASH OUT FLOW.
-   Nama akun dibuat dari keterangan baris-barisnya dan bisa diubah di Pengaturan > Bagan Akun.
+/* ===== bagan_rtn.js ===== */
+/* ===== Bagan akun RTN (berkas COA_RTN_FIX.xlsx, PT Radhika Tri Naraputra) =====
+   Daftar akun Detail dari sheet Master_COA. Akun Header (1000, 1100, ...) tidak dimasukkan karena tidak dipakai untuk transaksi.
+   Dua akun sengaja dilewati: 3202 Laba Tahun Berjalan (Neraca menghitungnya sendiri dari Laba Rugi) dan
+   5105 (di berkas belum diberi nama).
    [kode, nama, jenis, tambahan] */
-const BAGAN_CF = [
-  ['1251', 'Kasbon Karyawan', 'aset_lancar'],
-  ['1252', 'Gadai Ruko (Kantor)', 'aset_tetap'],
+const BAGAN_RTN = [
+  ['1101', 'Kas Kecil (Petty Cash)', 'aset_lancar', { kas: true }],
+  ['1102', 'Bank Mandiri / BCA', 'aset_lancar', { kas: true }],
+  ['1201', 'Piutang Jasa Outsourcing', 'aset_lancar'],
+  ['1202', 'Piutang Jasa Maintenance', 'aset_lancar'],
+  ['1203', 'Piutang Supply Barang', 'aset_lancar'],
+  ['1251', 'Piutang Karyawan', 'aset_lancar'],
+  ['1252', 'Piutang Gadai / Pinjaman Ruko', 'aset_lancar'],
   ['1253', 'Piutang Talangan BPJS', 'aset_lancar'],
-  ['2106', 'Utang PPN', 'kewajiban_pendek'],
-  ['2107', 'Utang Pinjaman Perorangan', 'kewajiban_pendek', { arus: 'pendanaan' }],
-  ['2108', 'Utang Kartu Kredit, Bank BRI & Spaylater', 'kewajiban_pendek', { arus: 'pendanaan' }],
+  ['1254', 'Piutang Talangan Pihak ke-3', 'aset_lancar'],
+  ['1301', 'Uang Muka Vendor / Supplier', 'aset_lancar'],
+  ['1302', 'Sewa Dibayar di Muka', 'aset_lancar'],
+  ['1303', 'Asuransi Dibayar di Muka', 'aset_lancar'],
+  ['1401', 'Peralatan Kantor & Tools Teknik', 'aset_tetap'],
+  ['1402', 'Akumulasi Penyusutan Peralatan & Tools (-D)', 'aset_tetap', { normal: 'K' }],
+  ['1403', 'Kendaraan Operasional', 'aset_tetap'],
+  ['1404', 'Akumulasi Penyusutan Kendaraan (-D)', 'aset_tetap', { normal: 'K' }],
+  ['2101', 'Utang Usaha / Vendor', 'kewajiban_pendek'],
+  ['2102', 'Utang Gaji Staf Kantor Pusat', 'kewajiban_pendek'],
+  ['2103', 'Utang Gaji Tenaga Kerja Outsourcing', 'kewajiban_pendek'],
+  ['2104', 'Utang Pajak PPh 21', 'kewajiban_pendek'],
+  ['2105', 'Utang Pajak PPh 23', 'kewajiban_pendek'],
+  ['2106', 'Utang Pajak PPN Keluaran', 'kewajiban_pendek'],
+  ['2107', 'Utang Pinjaman usaha ke pribadi', 'kewajiban_pendek', { arus: 'pendanaan' }],
+  ['2108', 'Utang Bank BRI', 'kewajiban_pendek', { arus: 'pendanaan' }],
   ['2109', 'Utang Bank WOM', 'kewajiban_pendek', { arus: 'pendanaan' }],
-  ['2110', 'Utang Bank Allo', 'kewajiban_pendek', { arus: 'pendanaan' }],
-  ['2111', 'Utang Spinjam', 'kewajiban_pendek', { arus: 'pendanaan' }],
-  ['2112', 'Utang Cicilan Akulaku', 'kewajiban_pendek', { arus: 'pendanaan' }],
-  ['2201', 'Utang Pinjaman BPJS', 'kewajiban_panjang'],
-  ['4100', 'Pendapatan Invoice PT Semen Jawa', 'pendapatan'],
-  ['4201', 'Pendapatan Invoice PT MDS, GSI, KINO & SGB', 'pendapatan'],
-  ['4301', 'Pendapatan Invoice PT GLB, HAI & Goalpara Tea Park', 'pendapatan'],
+  ['2110', 'Utang Kartu Kredit', 'kewajiban_pendek', { arus: 'pendanaan' }],
+  ['2111', 'Utang Allo Bank', 'kewajiban_pendek', { arus: 'pendanaan' }],
+  ['2112', 'Utang SPinjam', 'kewajiban_pendek', { arus: 'pendanaan' }],
+  ['2113', 'Utang SPayLater', 'kewajiban_pendek', { arus: 'pendanaan' }],
+  ['2114', 'Utang Akulaku', 'kewajiban_pendek', { arus: 'pendanaan' }],
+  ['2201', 'Utang Bank Jangka Panjang', 'kewajiban_panjang', { arus: 'pendanaan' }],
+  ['2202', 'Utang Pembiayaan Kendaraan (Leasing)', 'kewajiban_panjang', { arus: 'pendanaan' }],
+  ['3101', 'Modal Disetor', 'ekuitas'],
+  ['3102', 'Prive / Penarikan Modal Pemilik', 'ekuitas', { normal: 'D' }],
+  ['3201', 'Laba Ditahan (Retained Earnings)', 'ekuitas'],
+  ['4101', 'Pendapatan Kontrak Outsourcing', 'pendapatan'],
+  ['4201', 'Pendapatan Proyek Maintenance / Perawatan', 'pendapatan'],
+  ['4301', 'Pendapatan Penjualan / Supply Barang', 'pendapatan'],
+  ['4302', 'Potongan Penjualan & Retur Supply (-K)', 'pendapatan', { normal: 'D' }],
   ['4401', 'Pendapatan Bunga Bank', 'pendapatan_lain'],
-  ['5102', 'Gaji Lembur (OT) Karyawan', 'hpp'],
-  ['5103', 'THR Karyawan', 'hpp'],
-  ['5104', 'Kompensasi Kontrak', 'hpp'],
-  ['5201', 'Biaya Maintenance, Project AC & Jasa Pihak Ketiga', 'hpp'],
-  ['5202', 'Biaya Operasional Proyek (BBM & Lapangan)', 'hpp'],
-  ['5301', 'Pembelian Barang', 'hpp'],
-  ['6101', 'Gaji Karyawan & Pimpinan', 'beban'],
-  ['6102', 'BPJS Kesehatan', 'beban'],
-  ['6103', 'BPJS Ketenagakerjaan', 'beban'],
-  ['6104', 'Biaya Kesehatan', 'beban'],
-  ['6202', 'Biaya Internet', 'beban'],
-  ['6203', 'Biaya Cleaning Service', 'beban'],
-  ['6301', 'ATK & Keperluan Kantor', 'beban'],
-  ['6302', 'Biaya Operasional Pimpinan & Pengembangan Usaha', 'beban'],
-  ['6303', 'Biaya Entertain & Konsumsi', 'beban'],
-  ['6304', 'Biaya Notaris', 'beban'],
-  ['6305', 'Biaya Bank Garansi', 'beban'],
-  ['6499', 'Reimburs & Beban Operasional Lainnya', 'beban'],
-  ['6501', 'Biaya Kendaraan (Bengkel, Ban & Jok)', 'beban'],
-  ['6502', 'Biaya Operasional Perjalanan', 'beban'],
-  ['6503', 'Biaya Sumbangan', 'beban'],
-  ['7202', 'Biaya Administrasi Bank & Pajak Bunga', 'beban_lain'],
-  ['7203', 'Bunga Pinjaman Operasional', 'beban_lain'],
-  ['7204', 'Denda BPJS & STP Pajak', 'beban_lain'],
-  ['7205', 'Biaya Referensi Bank', 'beban_lain'],
+  ['5101', 'Beban Gaji Pokok Tenaga Outsourcing', 'hpp'],
+  ['5102', 'Beban THR', 'hpp'],
+  ['5103', 'Beban Kompensasi kontrak', 'hpp'],
+  ['5104', 'Beban Rekrutmen, Diklat, & Seragam Outsourcing', 'hpp'],
+  ['5201', 'Beban Maintenance', 'hpp'],
+  ['5202', 'Beban BBM dan Transportasi Proyek Maintenance', 'hpp'],
+  ['5203', 'Beban Pembelian Material & Sparepart Proyek', 'hpp'],
+  ['5301', 'Beban Pembelian Barang Supply', 'hpp'],
+  ['5302', 'Beban Angkut & Logistik Pengiriman Barang', 'hpp'],
+  ['6101', 'Beban Gaji Staf Manajemen & Direksi', 'beban'],
+  ['6102', 'Beban BPJS Kesehatan', 'beban'],
+  ['6103', 'Beban BPJS Ketenagakerjaan', 'beban'],
+  ['6104', 'Beban tunjangan kesehatan dan kecelakaan kerja non bpjs', 'beban'],
+  ['6201', 'Beban Sewa Kantor Pusat', 'beban'],
+  ['6202', 'Beban Listrik, Air, & Internet Kantor', 'beban'],
+  ['6203', 'Beban Cleaning Service', 'beban'],
+  ['6301', 'Operasional Kantor Alat Tulis Kantor Keperluan Rumah Tangga Lainnya', 'beban'],
+  ['6302', 'Beban Operasional – Kunjungan dan Koordinasi Bisnis', 'beban'],
+  ['6303', 'Beban Entertainment & Jamuan Klien', 'beban'],
+  ['6304', 'Beban Perizinan, notaris, Legalitas, & Pajak Perusahaan', 'beban'],
+  ['6305', 'Beban Bank Garansi', 'beban'],
+  ['6401', 'Beban Penyusutan Peralatan & Tools', 'beban'],
+  ['6402', 'Beban Penyusutan Kendaraan', 'beban'],
+  ['6501', 'Beban Umum Administrasi dan Operasional Lain-lain', 'beban'],
+  ['7101', 'Pendapatan Jasa Giro / Bunga Bank', 'pendapatan_lain'],
+  ['7201', 'Beban Bunga Pinjaman Bank', 'beban_lain'],
+  ['7202', 'Beban Administrasi Jasa Perbankan dan Pajak Bunga', 'beban_lain'],
+  ['7203', 'Beban Bunga Pinjaman ke perorangan', 'beban_lain'],
+  ['7204', 'Beban Denda dan Penalti', 'beban_lain'],
+  ['7205', 'Beban lain-lain', 'beban_lain'],
+  ['8101', 'Beban Pajak Penghasilan (PPh) Final 4 ayat 2', 'pajak'],
 ];
 
-// Akun dari daftar di atas yang belum ada di bagan akun. Kode yang sudah dipakai akun lain dilewati.
-function baganCfStatus(cfg) {
-  const ada = {}; (cfg.akun || []).forEach(a => { ada[a.kode] = a; });
-  const baru = [], sudah = [], bentrok = [];
-  BAGAN_CF.forEach(r => {
-    const a = ada[r[0]];
-    if (!a) baru.push(r); else if (a.nama === r[1] && a.tipe === r[2]) sudah.push(r); else bentrok.push({ r, a });
-  });
-  return { baru, sudah, bentrok };
-}
-function baganCfObjek(r) { return Object.assign({ kode: r[0], nama: r[1], tipe: r[2] }, r[3] || {}); }
+const rtnNorm = s => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+function baganRtnObjek(r) { return Object.assign({ kode: r[0], nama: r[1], tipe: r[2] }, r[3] || {}); }
 
-function baganCfPanel() {
-  const s = baganCfStatus(M.cfg);
-  const daftar = s.baru.length ? '<details style="margin-top:10px"><summary class="note" style="cursor:pointer">Lihat ' + s.baru.length + ' akun yang akan ditambahkan</summary>' +
-    '<div class="tw" style="margin-top:8px"><table class="t rapat"><thead><tr><th>Kode</th><th>Nama akun</th><th>Jenis</th></tr></thead><tbody>' +
-    s.baru.map(r => '<tr><td class="mono" style="font-size:12px">' + esc(r[0]) + '</td><td>' + esc(r[1]) + '</td><td>' + esc(TIPE[r[2]].label) + '</td></tr>').join('') + '</tbody></table></div></details>' : '';
-  const bentrok = s.bentrok.length ? '<p class="note" style="margin-top:8px">' + s.bentrok.length + ' kode sudah dipakai akun lain dan tidak diubah: ' + s.bentrok.map(b => esc(b.r[0] + ' (' + b.a.nama + ')')).join(', ') + '.</p>' : '';
-  return '<div class="panel" style="margin-bottom:14px"><div class="panel-h"><h2>Kode akun dari Cash Flow 2025</h2>' + (s.baru.length ? '<span class="chip warn">' + s.baru.length + ' belum ada</span>' : '<span class="chip ok">Lengkap</span>') + '</div>' +
-    '<p class="note">' + (s.baru.length
-      ? BAGAN_CF.length + ' kode akun dari berkas Cash Flow (sheet Inflow dan Outflow) bisa ditambahkan ke bagan akun. Akun yang sudah ada tidak diubah atau dihapus, jadi transaksi lama tetap aman. Nama akun bisa Anda ubah sesudahnya.'
-      : (s.bentrok.length ? 'Kode akun lainnya dari berkas Cash Flow sudah ada di bagan akun.' : 'Semua ' + BAGAN_CF.length + ' kode akun dari berkas Cash Flow sudah ada di bagan akun.')) + '</p>' + daftar + bentrok +
-    (s.baru.length ? '<div style="margin-top:12px"><button class="btn pri" data-act="baganCfTambah">' + IC.plus + ' Tambahkan ' + s.baru.length + ' akun</button></div>' : '') + '</div>';
+// jumlah transaksi dan jurnal tersimpan yang memakai kode ini (sama dengan yang dihitung akunDipakai)
+function rtnPakai(S, kode) {
+  let n = 0;
+  for (const ym in S.months) {
+    const m = S.months[ym];
+    (m.tx || []).forEach(t => { if (t.akun === kode || t.lawan === kode) n++; });
+    (m.jr || []).forEach(j => { if (j.baris.some(b => b.akun === kode)) n++; });
+  }
+  return n;
+}
+
+// baru: kode belum ada. ubah: kode ada tetapi nama berbeda, atau jenis berbeda dan akunnya belum dipakai.
+// Jenis akun yang sudah dipakai transaksi tidak diubah (sama seperti di formulir Ubah akun), hanya namanya.
+function baganRtnStatus(cfg, S) {
+  S = S || Store.S;
+  const ada = {}; (cfg.akun || []).forEach(a => { ada[a.kode] = a; });
+  const baru = [], ubah = [], sama = [], kodeRtn = new Set();
+  BAGAN_RTN.forEach(r => {
+    kodeRtn.add(r[0]);
+    const a = ada[r[0]];
+    if (!a) { baru.push(r); return; }
+    const pakai = akunDipakai(S, r[0]), namaBeda = rtnNorm(a.nama) !== rtnNorm(r[1]), jenisBeda = a.tipe !== r[2];
+    if (!namaBeda && !(jenisBeda && !pakai)) { sama.push(r); return; }
+    ubah.push({ r, a, pakai, namaBeda, jenisBeda, n: rtnPakai(S, r[0]) });
+  });
+  const lain = (cfg.akun || []).filter(a => !kodeRtn.has(a.kode));
+  return { baru, ubah, sama, lain };
+}
+
+function baganRtnPanel() {
+  const s = baganRtnStatus(M.cfg), kerja = s.baru.length + s.ubah.length;
+  const jn = t => esc(TIPE[t] ? TIPE[t].label : t);
+  const tabel = (kepala, isi) => '<div class="tw" style="margin-top:8px"><table class="t rapat"><thead><tr>' + kepala.map(k => '<th>' + k + '</th>').join('') + '</tr></thead><tbody>' + isi + '</tbody></table></div>';
+  const kd = k => '<td class="mono" style="font-size:12px">' + esc(k) + '</td>';
+  const dBaru = s.baru.length ? '<details style="margin-top:10px"><summary class="note" style="cursor:pointer">Lihat ' + s.baru.length + ' akun yang akan ditambahkan</summary>' +
+    tabel(['Kode', 'Nama akun', 'Jenis'], s.baru.map(r => '<tr>' + kd(r[0]) + '<td>' + esc(r[1]) + '</td><td>' + jn(r[2]) + '</td></tr>').join('')) + '</details>' : '';
+  const dUbah = s.ubah.length ? '<details style="margin-top:10px"' + (s.ubah.some(o => o.n) ? ' open' : '') + '><summary class="note" style="cursor:pointer">Lihat ' + s.ubah.length + ' akun yang namanya atau jenisnya akan mengikuti COA RTN</summary>' +
+    tabel(['Kode', 'Sekarang → menjadi', 'Dipakai'], s.ubah.map(o => '<tr>' + kd(o.r[0]) + '<td>' +
+      (o.namaBeda ? '<span style="opacity:.7">' + esc(o.a.nama) + '</span><br>→ ' + esc(o.r[1]) : esc(o.r[1])) +
+      (o.jenisBeda ? '<br><span class="note">Jenis: ' + (o.pakai ? jn(o.a.tipe) + ' (dibiarkan karena sudah dipakai)' : jn(o.a.tipe) + ' → ' + jn(o.r[2])) + '</span>' : '') +
+      '</td><td style="white-space:nowrap">' + (o.n ? o.n + ' transaksi' : (o.pakai ? 'saldo awal / HPP' : 'belum')) + '</td></tr>').join('')) + '</details>' : '';
+  const adaTrx = s.ubah.filter(o => o.n && o.namaBeda);
+  const contoh = adaTrx.length ? adaTrx[0] : null;
+  const peringatan = adaTrx.length ? '<p class="note" style="margin-top:8px"><b>Perhatian:</b> ' + adaTrx.length + ' akun yang namanya berubah sudah punya transaksi. Transaksi lama tetap berada di kode yang sama, jadi sesudah nama diganti, isinya ikut terbaca sebagai nama baru' +
+    (contoh ? ' (mis. ' + esc(contoh.r[0]) + ' dulu "' + esc(contoh.a.nama) + '", kini "' + esc(contoh.r[1]) + '")' : '') + '. Periksa daftar di bawah dan unduh cadangan di tab Data &amp; Cadangan sebelum menerapkan.</p>' : '';
+  const lain = s.lain.length ? '<details style="margin-top:10px"><summary class="note" style="cursor:pointer">' + s.lain.length + ' akun lain di bagan Anda tidak ada di COA RTN (tidak diubah, tidak dihapus)</summary>' +
+    tabel(['Kode', 'Nama akun'], s.lain.slice().sort((a, b) => (a.kode < b.kode ? -1 : 1)).map(a => '<tr>' + kd(a.kode) + '<td>' + esc(a.nama) + '</td></tr>').join('')) + '</details>' : '';
+  return '<div class="panel" style="margin-bottom:14px"><div class="panel-h"><h2>Bagan akun RTN (COA_RTN_FIX)</h2>' + (kerja ? '<span class="chip warn">' + kerja + ' perlu disesuaikan</span>' : '<span class="chip ok">Sesuai</span>') + '</div>' +
+    '<p class="note">' + (kerja
+      ? BAGAN_RTN.length + ' akun Detail dari berkas COA_RTN_FIX. ' + s.baru.length + ' belum ada dan akan ditambahkan, ' + s.ubah.length + ' sudah ada tetapi nama atau jenisnya berbeda dan akan mengikuti COA RTN, ' + s.sama.length + ' sudah sama. Akun lain di bagan Anda tidak diubah atau dihapus, dan transaksi tidak dipindahkan.'
+      : 'Semua ' + BAGAN_RTN.length + ' akun Detail dari COA_RTN_FIX sudah ada di bagan akun dengan nama yang sama.') + '</p>' + peringatan + dBaru + dUbah + lain +
+    (kerja ? '<div style="margin-top:12px"><button class="btn pri" data-act="baganRtnTerap">' + IC.plus + ' Terapkan COA RTN</button></div>' : '') + '</div>';
+}
+
+function baganRtnJalan() {
+  const s = baganRtnStatus(M.cfg);
+  if (!s.baru.length && !s.ubah.length) { toast('Bagan akun sudah sesuai COA RTN.'); return; }
+  if (Store.ubahConfig(c => {
+    const idx = {}; c.akun.forEach((a, i) => { idx[a.kode] = i; });
+    s.baru.forEach(r => { if (idx[r[0]] === undefined) c.akun.push(baganRtnObjek(r)); });
+    s.ubah.forEach(o => {
+      const i = idx[o.r[0]]; if (i === undefined) return;
+      if (o.pakai) c.akun[i].nama = o.r[1];     // sudah dipakai: hanya nama, jenis dan status kas tetap
+      else c.akun[i] = baganRtnObjek(o.r);
+    });
+  })) toast(s.baru.length + ' akun ditambahkan, ' + s.ubah.length + ' akun disesuaikan dengan COA RTN.');
 }
 
 const ACT_CF = {
-  baganCfTambah() {
-    const s = baganCfStatus(M.cfg); if (!s.baru.length) { toast('Semua kode akun sudah ada.'); return; }
-    if (Store.ubahConfig(c => { const ada = new Set(c.akun.map(a => a.kode)); s.baru.forEach(r => { if (!ada.has(r[0])) c.akun.push(baganCfObjek(r)); }); })) toast(s.baru.length + ' akun ditambahkan ke bagan akun.');
+  baganRtnTerap() {
+    const s = baganRtnStatus(M.cfg); if (!s.baru.length && !s.ubah.length) { toast('Bagan akun sudah sesuai COA RTN.'); return; }
+    const pakai = s.ubah.filter(o => o.n && o.namaBeda).length;
+    konfirmasi('Terapkan COA RTN?', 'Tambah ' + s.baru.length + ' akun baru dan sesuaikan ' + s.ubah.length + ' akun yang sudah ada' +
+      (pakai ? ' (' + pakai + ' di antaranya sudah punya transaksi, yang ikut terbaca dengan nama baru)' : '') +
+      '. Akun lain tidak diubah dan tidak ada transaksi yang dipindahkan.', 'Terapkan', baganRtnJalan);
   },
 };
 

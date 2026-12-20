@@ -106,8 +106,13 @@ CATATAN
    tidak ditemukan. Centang yang benar lalu Terapkan: hasilnya sama seperti mengetik HPP per barang satu per satu
    (jurnal HPP otomatis, masuk Laba Rugi). Impor ulang mengganti isian sebelumnya, bukan menambah. Invoice yang
    sudah punya HPP dari stok atau biaya tertaut tidak dicentang otomatis agar tidak terhitung dua kali.
- - Kode akun dari berkas Cash Flow 2025 (PT Radhika) bisa dimasukkan sekali tekan: Pengaturan > Bagan Akun,
-   tekan "Tambahkan ... akun". Ada 40 kode (1251, 2107, 4201, 5301, 6101, 7203, dan seterusnya) dengan nama dan
-   jenis akun yang dibuat dari keterangan barisnya. Akun lama tidak dihapus, nama bisa diubah lewat tombol Ubah.
+ - Bagan akun RTN (berkas COA_RTN_FIX.xlsx): Pengaturan > Bagan Akun menampilkan panel "Bagan akun RTN". Panel itu
+   menghitung berapa akun yang belum ada, berapa yang namanya berbeda, dan berapa yang sudah sama. Tombol "Terapkan
+   COA RTN" menambah akun yang belum ada (71 akun Detail; 3202 Laba Tahun Berjalan dan 5105 yang belum bernama
+   dilewati) dan menyamakan nama akun yang sudah ada dengan COA RTN. Jenis akun yang sudah dipakai transaksi
+   dibiarkan (sama seperti di formulir Ubah akun). Akun lain, termasuk akun bawaan 1-1100 dan seterusnya, tidak
+   diubah atau dihapus, dan tidak ada transaksi yang dipindahkan. PERHATIAN: bila kode lama sudah punya transaksi dan
+   artinya berubah (mis. 5102 dulu Gaji Lembur, kini Beban THR), transaksi lama ikut terbaca sebagai nama baru.
+   Panel menandai akun seperti itu dengan jumlah transaksinya. Unduh cadangan dulu di tab Data & Cadangan.
  - Memperbarui aplikasi: unggah ulang folder versi baru ke tempat yang sama (index.html dan sw.js
    wajib ikut diganti agar versi baru terpasang).
